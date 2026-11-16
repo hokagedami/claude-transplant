@@ -572,8 +572,9 @@ class ProgressState {
         if (note != null) return note;
         if (Json.Flag(done, "nothing")) return "Nothing to move";
         var moved = Json.Number(Json.Row(done, "summary"), "moved") ?? Json.Number(done, "moved");
-        if (moved.HasValue) return moved.Value + (moved.Value == 1 ? " session moved" : " sessions moved");
-        return operation == "undo" ? "Undo finished" : "Finished";
+        var left = (Json.Number(done, "cloudLeft") ?? 0) > 0 ? ". Remote Control copies stay in the old account because Claude was running." : "";
+        if (moved.HasValue) return moved.Value + (moved.Value == 1 ? " session moved" : " sessions moved") + left;
+        return (operation == "undo" ? "Undo finished" : "Finished") + left;
     }
 }
 

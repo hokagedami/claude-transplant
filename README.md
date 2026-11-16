@@ -202,7 +202,7 @@ Team owners get usage analytics only. Enterprise compliance tooling can retrieve
 
 ### Does it work on Windows or Linux?
 
-Windows, yes: the CLI, `--cloud` and a tray app, installed as in [Install on Windows](#install-on-windows). Desktop keeps its login cookies locked while it runs, so on Windows cloud cleanup happens only during a move that restarts Desktop, and other moves leave it waiting. Linux is not supported.
+Windows, yes: the CLI, `--cloud` and a tray app, installed as in [Install on Windows](#install-on-windows). Desktop keeps its login cookies locked while it runs, so on Windows cloud cleanup happens only during a move that restarts Desktop. Other moves leave the old account's Remote Control copies in place, as Keep local does, and say so in the result, so they never block the next move. The same applies to cleanup an earlier move left waiting. Linux is not supported.
 
 Shorter answers:
 

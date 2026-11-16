@@ -182,18 +182,81 @@ test('Windows Desktop login decrypts claude.ai cookies with the DPAPI key and ve
   await assert.rejects(windowsLogin(empty.paths, none.unprotect), { code: 'CLOUD_AUTH_PENDING' })
 })
 
-test('a running Windows Desktop holding its cookie database leaves cloud work pending', { skip: process.platform !== 'win32' }, async () => {
+test('a running Windows Desktop holding its cookie database reports its login as locked',{ skip: process.platform !== 'win32' }, async () => {
   const h = await home()
   const f = await windowsLoginFixture(h, [['.claude.ai', 'sessionKey', 'sk-fixture']])
   const guard = await hold(h.paths.cookies)
   try {
-    await assert.rejects(windowsLogin(h.paths, f.unprotect), { code: 'CLOUD_AUTH_PENDING', message: /while it runs/ })
+    await assert.rejects(windowsLogin(h.paths, f.unprotect), { code: 'CLOUD_LOGIN_LOCKED', message: /while it runs/ })
   } finally {
     const exited = once(guard, 'exit')
     guard.stdin.end()
     await exited
   }
   assert.equal((await windowsLogin(h.paths, f.unprotect)).get('sessionKey'), 'sk-fixture')
+})
+
+test('a move that cannot read the running Desktop login leaves Remote Control copies instead of blocking the next move', async () => {
+  const h = await home(), first = id(9701), second = id(9702)
+  await h.write(first, branchEntries(2, first, 601))
+  await h.write(second, branchEntries(2, second, 611))
+  await h.record('P', first, rehomeRecord({ bridgeSessionIds: ['session_first'] }))
+  await h.record('T', second, rehomeRecord({ bridgeSessionIds: ['session_second'] }))
+  const all = await accounts(h.paths), find = account => all.find(row => row.account === h.acct[account])
+  const unlocked = { cloudRequested: true, cloudError: 'authentication unavailable', processes: [] }
+  const lockedLogin = { cloudRequested: true, cloudError: 'Claude Desktop holds its login while it runs', cloudLocked: true, processes: [] }
+  const stuck = await executeMove([find('P')], find('Z'), h.paths, unlocked)
+  assert.ok(stuck.receipt.cloudChecks.length > 0)
+  assert.ok(stuck.receipt.cloudChecks.every(check => check.status === 'pending'))
+  const next = await executeMove([find('T')], find('Z'), h.paths, lockedLogin)
+  assert.equal(next.deferred, undefined, JSON.stringify(next.deferred?.mode))
+  assert.equal(next.receipt.sessions.length, 1)
+  assert.equal(next.complete, true)
+  assert.equal(next.pendingCloud, 0)
+  assert.ok(next.receipt.cloudChecks.length > 0)
+  for (const receipt of [next.receipt, JSON.parse(await readFile(stuck.file))]) {
+    assert.ok(receipt.cloudChecks.every(check => check.status === 'cancelled' && /left in place/.test(check.leftReason)), JSON.stringify(receipt.cloudChecks))
+  }
+})
+
+test('the CLI moves again while Desktop holds its login, leaving the earlier move\'s Remote Control copies in place', { skip: process.platform !== 'win32' }, async () => {
+  const h = await home(), first = id(9711), second = id(9712)
+  await h.write(first, branchEntries(2, first, 621))
+  await h.write(second, branchEntries(2, second, 631))
+  await h.record('P', first, rehomeRecord({ bridgeSessionIds: ['session_first'] }))
+  await h.record('T', second, rehomeRecord({ bridgeSessionIds: ['session_second'] }))
+  const all = await accounts(h.paths), find = account => all.find(row => row.account === h.acct[account])
+  const stuck = await executeMove([find('P')], find('Z'), h.paths, { cloudRequested: true, cloudError: 'authentication unavailable', processes: [] })
+  assert.ok(stuck.receipt.cloudChecks.length > 0 && stuck.receipt.cloudChecks.every(check => check.status === 'pending'))
+  await windowsLoginFixture(h, [['.claude.ai', 'sessionKey', 'sk-fixture']])
+  const guard = await hold(h.paths.cookies)
+  try {
+    const moved = await cli(h.root, ['--from', 't@example.com', '--to', 'z@example.com', '--cloud', '--json'])
+    assert.equal(moved.code, 0, moved.stderr + moved.stdout)
+    const done = lines(moved.stdout).find(row => row.done)
+    assert.equal(done.ok, true, JSON.stringify(done))
+    assert.equal(done.moved, 1)
+    assert.ok(done.cloudLeft >= 1, JSON.stringify(done))
+    assert.equal(done.pendingCloud, 0)
+  } finally {
+    const exited = once(guard, 'exit')
+    guard.stdin.end()
+    await exited
+  }
+  assert.ok(JSON.parse(await readFile(stuck.file)).cloudChecks.every(check => check.status === 'cancelled' && /left in place/.test(check.leftReason)))
+})
+
+test('Finish that meets a locked Desktop login leaves that source\'s Remote Control copies in place', async () => {
+  const f = await pendingOrganizations({ orgs: ['P'] })
+  let attempts = 0
+  const finished = await finishPending(f.h.paths, { ...f.options, cloud: () => { attempts++; throw Object.assign(new Error('Claude Desktop holds its login while it runs'), { code: 'CLOUD_LOGIN_LOCKED' }) } })
+  assert.equal(attempts, 1)
+  assert.equal(finished.complete, true)
+  assert.equal(finished.pendingCloud, 0)
+  const receipt = JSON.parse(await readFile(f.moved.file))
+  assert.equal(receipt.cloudChecks[0].status, 'cancelled')
+  assert.match(receipt.cloudChecks[0].leftReason, /left in place/)
+  assert.equal(f.rows[0].status, 'active')
 })
 
 test('Windows cloud calls carry the login captured while Desktop was closed and the installed Desktop user agent', { skip: process.platform !== 'win32' }, async t => {
@@ -11981,6 +12044,8 @@ test('the Windows tray progress window follows move events to a finished summary
   assert.equal(moved[7].step, 'Verifying history 4/4')
   assert.equal(moved[9].step, moved[8].step)
   assert.deepEqual(moved.at(-1), { percent: 100, detail: '4 sessions moved', step: 'Done' })
+  const copiesLeft = await replay([live('move', 4, 4), { done: true, ok: true, summary: { moved: 4 }, cloudLeft: 1 }])
+  assert.deepEqual(copiesLeft.at(-1), { percent: 100, detail: '4 sessions moved. Remote Control copies stay in the old account because Claude was running.', step: 'Done' })
   const restarted = await replay([live('scan', 4, 4), { stage: 'desktop', text: 'Closing Claude Desktop', live: true }, live('move', 1, 1), { stage: 'reopen', text: 'Opening Claude Desktop', live: true },
     { error: 'Claude Desktop did not reopen' }])
   assert.equal(restarted[1].step, 'Closing Claude Desktop')
