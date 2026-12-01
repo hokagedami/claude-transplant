@@ -5325,7 +5325,12 @@ async function windowsTray(paths, remove, snapshot) {
   const quoted = (text) => `'${text.replaceAll("'", "''")}'`
   const shortcutResult = spawnSync(windowsPowerShell(), ['-NoProfile', '-NonInteractive', '-Command', `$link = (New-Object -ComObject WScript.Shell).CreateShortcut(${quoted(shortcut)}); $link.TargetPath = ${quoted(binary)}; $link.WorkingDirectory = ${quoted(tray)}; $link.Save()`], { encoding: 'utf8', windowsHide: true })
   if (shortcutResult.error || shortcutResult.status !== 0) throw new Error(`could not create the Startup shortcut: ${(shortcutResult.stderr || '').trim()}`)
-  spawn(binary, [], { detached: true, stdio: 'ignore', cwd: tray }).unref()
+  try {
+    spawn(binary, [], { detached: true, stdio: 'ignore', cwd: tray }).unref()
+  } catch (error) {
+    if (!['EPERM', 'EACCES'].includes(error.code)) throw error
+    throw new Error(`Windows did not allow ${binary} to start (${error.code}). The tray was built, but security software, Smart App Control or a company policy is blocking new unsigned programs. Allow that file, or use the CLI with node transplant.js instead.`)
+  }
   return `tray installed | starts at sign-in | ${tray}`
 }
 
@@ -5718,6 +5723,9 @@ async function main(argv) {
   let cloudLocked = false
   if (args.cloud && !args.restartApproved) {
     try { cloud = await cloudClient(paths) } catch (error) { cloudError = error.message; cloudLocked = error.code === 'CLOUD_LOGIN_LOCKED' }
+  }
+  if (!cloudLocked && !args.restartApproved && windowsApp(paths.claudeApp) && (await deferredWorkflow(paths))?.mode === 'cloud') {
+    cloudLocked = await windowsLogin(paths).then(() => false, error => error.code === 'CLOUD_LOGIN_LOCKED')
   }
   if (cloudLocked) await leaveLockedCloudWork(paths)
   const deferred = await deferredWorkflow(paths)

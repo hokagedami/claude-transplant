@@ -220,30 +220,32 @@ test('a move that cannot read the running Desktop login leaves Remote Control co
 })
 
 test('the CLI moves again while Desktop holds its login, leaving the earlier move\'s Remote Control copies in place', { skip: process.platform !== 'win32' }, async () => {
-  const h = await home(), first = id(9711), second = id(9712)
-  await h.write(first, branchEntries(2, first, 621))
-  await h.write(second, branchEntries(2, second, 631))
-  await h.record('P', first, rehomeRecord({ bridgeSessionIds: ['session_first'] }))
-  await h.record('T', second, rehomeRecord({ bridgeSessionIds: ['session_second'] }))
-  const all = await accounts(h.paths), find = account => all.find(row => row.account === h.acct[account])
-  const stuck = await executeMove([find('P')], find('Z'), h.paths, { cloudRequested: true, cloudError: 'authentication unavailable', processes: [] })
-  assert.ok(stuck.receipt.cloudChecks.length > 0 && stuck.receipt.cloudChecks.every(check => check.status === 'pending'))
-  await windowsLoginFixture(h, [['.claude.ai', 'sessionKey', 'sk-fixture']])
-  const guard = await hold(h.paths.cookies)
-  try {
-    const moved = await cli(h.root, ['--from', 't@example.com', '--to', 'z@example.com', '--cloud', '--json'])
-    assert.equal(moved.code, 0, moved.stderr + moved.stdout)
-    const done = lines(moved.stdout).find(row => row.done)
-    assert.equal(done.ok, true, JSON.stringify(done))
-    assert.equal(done.moved, 1)
-    assert.ok(done.cloudLeft >= 1, JSON.stringify(done))
-    assert.equal(done.pendingCloud, 0)
-  } finally {
-    const exited = once(guard, 'exit')
-    guard.stdin.end()
-    await exited
+  for (const cloud of [true, false]) {
+    const h = await home(), first = id(9711), second = id(9712)
+    await h.write(first, branchEntries(2, first, 621))
+    await h.write(second, branchEntries(2, second, 631))
+    await h.record('P', first, rehomeRecord({ bridgeSessionIds: ['session_first'] }))
+    await h.record('T', second, rehomeRecord({ bridgeSessionIds: ['session_second'] }))
+    const all = await accounts(h.paths), find = account => all.find(row => row.account === h.acct[account])
+    const stuck = await executeMove([find('P')], find('Z'), h.paths, { cloudRequested: true, cloudError: 'authentication unavailable', processes: [] })
+    assert.ok(stuck.receipt.cloudChecks.length > 0 && stuck.receipt.cloudChecks.every(check => check.status === 'pending'))
+    await windowsLoginFixture(h, [['.claude.ai', 'sessionKey', 'sk-fixture']])
+    const guard = await hold(h.paths.cookies)
+    try {
+      const moved = await cli(h.root, ['--from', 't@example.com', '--to', 'z@example.com', ...(cloud ? ['--cloud'] : []), '--json'])
+      assert.equal(moved.code, 0, `${cloud ? 'with' : 'without'} --cloud: ${moved.stderr}${moved.stdout}`)
+      const done = lines(moved.stdout).find(row => row.done)
+      assert.equal(done.ok, true, JSON.stringify(done))
+      assert.equal(done.moved, 1)
+      if (cloud) assert.ok(done.cloudLeft >= 1, JSON.stringify(done))
+      assert.equal(done.pendingCloud ?? 0, 0)
+    } finally {
+      const exited = once(guard, 'exit')
+      guard.stdin.end()
+      await exited
+    }
+    assert.ok(JSON.parse(await readFile(stuck.file)).cloudChecks.every(check => check.status === 'cancelled' && /left in place/.test(check.leftReason)))
   }
-  assert.ok(JSON.parse(await readFile(stuck.file)).cloudChecks.every(check => check.status === 'cancelled' && /left in place/.test(check.leftReason)))
 })
 
 test('Finish that meets a locked Desktop login leaves that source\'s Remote Control copies in place', async () => {
@@ -11982,6 +11984,28 @@ test('with the Store build the tray lives beside Desktop data and a roaming tray
   const relocatedRemoved = await cli(h.root, ['menubar', '--remove'], setup)
   assert.equal(relocatedRemoved.code, 0, relocatedRemoved.stderr)
   assert.equal(await stat(relocatedTray).catch(() => null), null)
+})
+
+test('a tray that Windows refuses to start is reported in words, not as a bare spawn error', { skip: process.platform !== 'win32' }, async () => {
+  const h = await home()
+  const setup = `
+    import { writeFileSync } from 'node:fs'
+    const syntheticSpawn = childProcess.spawnSync, syntheticAsync = childProcess.spawn
+    childProcess.spawnSync = (file, args, ...rest) => {
+      if (/csc\\.exe$/i.test(file)) { writeFileSync(args.find(arg => arg.startsWith('-out:')).slice(5), 'synthetic tray'); return { status: 0, stdout: '', stderr: '' } }
+      if (/taskkill\\.exe$/i.test(file) || /powershell\\.exe$/i.test(file) && /WScript\\.Shell/.test(args.at(-1))) return { status: 0, stdout: '', stderr: '' }
+      return syntheticSpawn(file, args, ...rest)
+    }
+    childProcess.spawn = (file, args, ...rest) => {
+      if (/Claude Transplant\\.exe$/i.test(file)) throw Object.assign(new Error('spawn EPERM'), { code: 'EPERM', syscall: 'spawn' })
+      return syntheticAsync(file, args, ...rest)
+    }
+  `
+  const result = await cli(h.root, ['menubar'], setup)
+  assert.notEqual(result.code, 0)
+  assert.doesNotMatch(result.stderr, /^claude-transplant: spawn EPERM$/m)
+  assert.match(result.stderr, /Windows did not allow .*Claude Transplant\.exe.* to start/)
+  assert.match(result.stderr, /security software|Smart App Control/)
 })
 
 test('the Windows tray compiles and describes accounts, sessions and waiting work', { skip: process.platform !== 'win32' }, async () => {
