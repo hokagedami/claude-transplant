@@ -2,7 +2,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { spawn, spawnSync } from 'node:child_process'
 import { createDecipheriv, createHash, pbkdf2Sync, randomUUID } from 'node:crypto'
-import { constants, createReadStream, readFileSync, readdirSync, realpathSync } from 'node:fs'
+import { constants, createReadStream, existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { copyFile, link, lstat, mkdir, mkdtemp, open, readdir, readFile as readBytes, readlink, realpath, rename, rm, rmdir, stat, unlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -226,6 +226,13 @@ const cancelCloudChecks = (receipt, checks = openCloudChecks(receipt)) => {
     if (check.status === 'blocked-local' && check.waiting?.length) { check.cancelledWaiting = check.waiting; delete check.waiting }
     check.cancelledAt = new Date().toISOString()
   }
+}
+const LOGIN_LOCKED_LEFT = 'Remote Control copies left in place: Claude Desktop holds its login while it runs, and only a move that restarts Desktop can read it'
+const leaveLockedCloud = (receipt, checks = openCloudChecks(receipt)) => {
+  cancelCloudChecks(receipt, checks)
+  for (const check of checks) check.leftReason = LOGIN_LOCKED_LEFT
+  if (!openCloudChecks(receipt).length) receipt.cloudError = null
+  return checks.length
 }
 const milliseconds = (value) => {
   const raw = typeof value === 'number' ? value : Date.parse(value ?? '')
@@ -624,23 +631,43 @@ export async function withDesktopRestart(plan, paths, work, report = () => {}, i
   return { result, restart: state, code: stopCode, error: failure?.message ?? state.error, ok: state.outcome === 'reopened' && !state.error && result?.ok !== false }
 }
 
+const storePackageRoaming = (home) => path.join(home, 'AppData/Local/Packages/Claude_pzs8sxrjxfjjc/LocalCache/Roaming')
+const relocatedDesktopRoot = (home) => path.join(home, 'AppData/Local/Claude-Data')
+const holdsDesktopData = (directory) => existsSync(path.join(directory, 'claude-code-sessions')) || existsSync(path.join(directory, 'config.json'))
+const modifiedAt = (file) => { try { return statSync(file).mtimeMs } catch { return -1 } }
+
+function windowsDesktopData(home) {
+  const relocatedRoot = relocatedDesktopRoot(home)
+  const relocated = (() => { try { return readdirSync(relocatedRoot, { withFileTypes: true }) } catch { return [] } })()
+    .filter(entry => entry.isDirectory() && entry.name !== 'claude-transplant')
+    .map(entry => path.join(relocatedRoot, entry.name))
+    .sort((a, b) => Number(/pzs8sxrjxfjjc$/i.test(b)) - Number(/pzs8sxrjxfjjc$/i.test(a)))
+  const roaming = path.join(home, 'AppData/Roaming/Claude')
+  return [...relocated, path.join(storePackageRoaming(home), 'Claude'), roaming].find(holdsDesktopData) ?? roaming
+}
+
+function windowsDesktopLogs(home, data) {
+  const shared = path.join(home, 'AppData/Local/Claude/Logs'), profile = path.join(data, 'logs')
+  return modifiedAt(path.join(profile, 'main.log')) > modifiedAt(path.join(shared, 'main.log')) ? profile : shared
+}
+
 export function layout(home = os.homedir(), platform = process.platform) {
   const windows = platform === 'win32'
-  const support = windows ? path.join(home, 'AppData/Roaming') : path.join(home, 'Library/Application Support')
+  const desktopData = windows ? windowsDesktopData(home) : path.join(home, 'Library/Application Support/Claude')
   return {
     home,
-    records: path.join(support, 'Claude/claude-code-sessions'),
-    agentSessions: path.join(support, 'Claude/local-agent-mode-sessions'),
-    desktop: path.join(support, 'Claude/config.json'),
-    logs: windows ? path.join(home, 'AppData/Local/Claude/Logs') : path.join(home, 'Library/Logs/Claude'),
-    cookies: windows ? path.join(support, 'Claude/Network/Cookies') : path.join(support, 'Claude/Cookies'),
-    localState: path.join(support, 'Claude/Local State'),
+    records: path.join(desktopData, 'claude-code-sessions'),
+    agentSessions: path.join(desktopData, 'local-agent-mode-sessions'),
+    desktop: path.join(desktopData, 'config.json'),
+    logs: windows ? windowsDesktopLogs(home, desktopData) : path.join(home, 'Library/Logs/Claude'),
+    cookies: windows ? path.join(desktopData, 'Network/Cookies') : path.join(desktopData, 'Cookies'),
+    localState: path.join(desktopData, 'Local State'),
     claudeApp: windows ? 'shell:AppsFolder\\Claude_pzs8sxrjxfjjc!Claude' : '/Applications/Claude.app',
     pool: path.join(home, '.claude/projects'),
     login: path.join(home, '.claude.json'),
     backups: path.join(home, '.claude/backups'),
     switchAccounts: path.join(home, '.claude-switch/accounts'),
-    state: path.join(support, 'claude-transplant')
+    state: path.join(path.dirname(desktopData), 'claude-transplant')
   }
 }
 
@@ -1205,7 +1232,7 @@ export async function windowsLogin(paths, unprotect = windowsUnprotect) {
     version = Number(db.prepare("SELECT value FROM meta WHERE key='version'").get()?.value)
     rows = db.prepare(cookieQuery).all().map(Object.values)
   } catch {
-    throw Object.assign(new Error('Claude Desktop holds its login while it runs. Cloud work continues after Desktop restarts.'), { code: 'CLOUD_AUTH_PENDING' })
+    throw Object.assign(new Error('Claude Desktop holds its login while it runs. Cloud work runs only during a move that restarts Desktop.'), { code: 'CLOUD_LOGIN_LOCKED' })
   } finally { db?.close() }
   const key = unprotect(wrapped.subarray(5))
   return loginCookies(rows, (host, encrypted) => decryptWindowsCookie(host, encrypted, key, version))
@@ -4603,6 +4630,16 @@ async function transferRecords(inv, to, paths, report, context = {}) {
   return { file, receipt, unwound, summary: receiptSummary(receipt), checks: lines, problems: receipt.verification.problems, ok: resultOkay, complete: pendingCloud === 0 && !receipt.held.length && !receipt.localStopped, added: receipt.sessions.length - previousCount, targetChanged: receipt.sessions.length > previousCount || receipt.superseded.slice(previousSuperseded).some((row) => !row.source), held: receipt.held, pendingCloud, pendingLabels: cloudCheckLabels(receipt), newerCloud, cloudChecked: inv.cloud?.checked ? 1 : 0 }
 }
 
+export function leaveLockedCloudWork(paths) {
+  return locked(paths, async () => {
+    const deferred = await deferredWorkflow(paths)
+    if (deferred?.mode !== 'cloud') return 0
+    const left = leaveLockedCloud(deferred.receipt)
+    await saveJson(deferred.file, deferred.receipt)
+    return left
+  })
+}
+
 export function finishPending(paths, options = {}) {
   return locked(paths, async () => {
     const latest = await latestReceipt(paths)
@@ -4667,6 +4704,13 @@ export function finishPending(paths, options = {}) {
       const cloudExcludedIds = new Set(receipt.failed.filter(row => cloudTagged(row, cloud) && (row.blockedByLocal?.length || preserved.has(row))).map(row => remoteId(row.id)).filter(Boolean))
       inv = await inventory([cloudSource], to, paths, report, { cloud, memory, serial, budgetRetry, cloudRequested: true, cloudTargetOnly: true, cloudCutoff: receipt.startedAt, cloudBridgeIds, cloudSessionIds: check.sessionIds ? new Set(check.sessionIds) : null, cloudExcludedIds, writeCache: true, automatic: Boolean(options.automatic), artifactLimit: options.artifactLimit, processes: options.processes })
     } catch (error) {
+      if (error.code === 'CLOUD_LOGIN_LOCKED') {
+        leaveLockedCloud(receipt, [check])
+        await saveJson(file, receipt)
+        const pendingCloud = openCloudChecks(receipt).length
+        return { file, receipt, summary: receiptSummary(receipt), ok: finishOkay(receipt), complete: pendingCloud === 0 && !receipt.held?.length, pendingCloud, pendingLabels: cloudCheckLabels(receipt), cloudLeft: 1,
+          failed: receipt.failed.filter(failure => actionableCloudFailure(receipt, failure)) }
+      }
       addCloudFailure(receipt, check, { id: error.budgetWork?.id ?? null, title: check.label, error: error.message, code: memoryErrorCode(error) })
       finishCloudAttempt(receipt, check, [], error.budgetWork?.waiting ?? [], { memory, isolatedId: error.budgetWork?.id ?? (budgetRetry ? null : undefined) })
       await saveJson(file, receipt)
@@ -4793,7 +4837,12 @@ export function executeMove(from, to, paths, options = {}) {
     }
     const reconciled = options.recover ? null : await reconcile(paths, options)
     if (reconciled) return { reconciled, recoveryRequired: true, ok: false }
-    const deferred = await deferredWorkflow(paths)
+    let deferred = await deferredWorkflow(paths)
+    if (from && options.cloudLocked && deferred?.mode === 'cloud' && !options.resume) {
+      leaveLockedCloud(deferred.receipt)
+      await saveJson(deferred.file, deferred.receipt)
+      deferred = await deferredWorkflow(paths)
+    }
     if (options.resume && (deferred?.mode !== 'local' || deferred.file !== options.resumeFile)) return { ok: false, reason: 'The pending move changed. No stale continuation was run.' }
     let existing = options.resume ? deferred : null
     if (from && deferred && !existing) return { deferred, ok: false, complete: false, pendingCloud: deferred.mode === 'cloud' ? deferred.sources.length : 0 }
@@ -4896,6 +4945,13 @@ export function executeMove(from, to, paths, options = {}) {
     inv.move = inv.move.filter((row) => !(row.members ?? [row]).some((source) => heldFiles.has(source.file)))
     options.summary?.(inv)
     const result = await transfer(inv, target, paths, report, { existing, sessionProgress })
+    if (options.cloudLocked && result?.file && result.receipt && openCloudChecks(result.receipt).length) {
+      const left = leaveLockedCloud(result.receipt)
+      await saveJson(result.file, result.receipt)
+      report('cloud left', LOGIN_LOCKED_LEFT)
+      return { ...result, pendingCloud: 0, pendingLabels: [], cloudLeft: left, ok: finishOkay(result.receipt) && result.ok !== false,
+        complete: !result.receipt.held?.length && !result.receipt.localStopped }
+    }
     return result ?? { nothing: true, ok: true }
   })
 }
@@ -5222,11 +5278,21 @@ const windowsSystem = (...parts) => path.win32.join(process.env.SystemRoot ?? 'C
 async function windowsTray(paths, remove, snapshot) {
   if (snapshot) throw new Error('menubar --snapshot renders the macOS panel only')
   const tray = path.join(paths.state, 'tray')
+  const earlierTrays = [path.join(paths.home, 'AppData/Roaming/claude-transplant/tray'), path.join(storePackageRoaming(paths.home), 'claude-transplant/tray'), path.join(relocatedDesktopRoot(paths.home), 'claude-transplant/tray')]
+  const clearEarlierTrays = async () => {
+    const current = new Set([path.resolve(tray), await realpath(tray).catch(() => path.resolve(tray))].map(target => target.toLowerCase()))
+    for (const earlier of earlierTrays) {
+      const target = await realpath(earlier).catch(() => null)
+      if (!target || current.has(target.toLowerCase()) || current.has(path.resolve(earlier).toLowerCase())) continue
+      await rm(earlier, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+    }
+  }
   const binary = path.join(tray, 'Claude Transplant.exe')
   const shortcut = path.join(paths.home, 'AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup/Claude Transplant.lnk')
   const stop = () => spawnSync(windowsSystem('System32', 'taskkill.exe'), ['/F', '/IM', 'Claude Transplant.exe'], { stdio: 'ignore', windowsHide: true })
   if (remove) {
     stop()
+    await clearEarlierTrays()
     await rm(tray, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
     await rm(shortcut, { force: true })
     return 'tray removed'
@@ -5246,6 +5312,7 @@ async function windowsTray(paths, remove, snapshot) {
     await writeFile(path.join(fresh, 'build.sha256'), key)
   }
   stop()
+  await clearEarlierTrays()
   if (rebuild) {
     await rm(tray, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
     await rename(fresh, tray)
@@ -5416,7 +5483,7 @@ async function main(argv) {
         sourceLabels: receipt.fromAccounts.map(source => source.label),
         code: result.code ?? (!ok ? problems.length ? 'LOCAL_VERIFICATION_FAILED' : 'MOVE_BLOCKED' : null),
         retryable: retryableCode(result.code),
-        cloudArchived: receipt.remote.length, newerCloud: result.newerCloud, pendingCloud: result.pendingCloud, pendingLabels: result.pendingLabels, held: result.held, waiting: waitingSessions(receipt), superseded: receipt.superseded.length - retired, retired, failed: receipt.failed, problems, checks, note, restart: refresh && !result.restarted, restarted: result.restarted, restartOutcome: result.restartOutcome })
+        cloudArchived: receipt.remote.length, cloudLeft: result.cloudLeft ?? 0, newerCloud: result.newerCloud, pendingCloud: result.pendingCloud, pendingLabels: result.pendingLabels, held: result.held, waiting: waitingSessions(receipt), superseded: receipt.superseded.length - retired, retired, failed: receipt.failed, problems, checks, note, restart: refresh && !result.restarted, restarted: result.restarted, restartOutcome: result.restartOutcome })
     }
     const failure = (f) => `${f.title || f.id} | ${f.error}`, kept = keptCopy(receipt)
     const troubles = [
@@ -5426,6 +5493,7 @@ async function main(argv) {
     if (troubles.length) out.write(`  failed      ${troubles.join('\n              ')}\n`)
     const copies = receipt.failed.filter(kept).map(failure)
     if (copies.length) out.write(`  kept        ${copies.join('\n              ')}\n`)
+    if (result.cloudLeft) out.write(`  cloud       ${LOGIN_LOCKED_LEFT}\n`)
     if (!file) return
     out.write(`\n  receipt     ${file}\n  undo        npx claude-transplant undo\n${note ? `  then        ${note}\n` : ''}`)
   }
@@ -5647,9 +5715,11 @@ async function main(argv) {
   const report = reporter(args.json)
   let cloud = null
   let cloudError = null
+  let cloudLocked = false
   if (args.cloud && !args.restartApproved) {
-    try { cloud = await cloudClient(paths) } catch (error) { cloudError = error.message }
+    try { cloud = await cloudClient(paths) } catch (error) { cloudError = error.message; cloudLocked = error.code === 'CLOUD_LOGIN_LOCKED' }
   }
+  if (cloudLocked) await leaveLockedCloudWork(paths)
   const deferred = await deferredWorkflow(paths)
   if (deferred) {
     const labels = deferred.sources.map((source) => source.label).join(', ')
@@ -5708,7 +5778,7 @@ async function main(argv) {
       ? emit({ done: true, ok: !failures.length, dry: true, moved: 0, planned: inv.move.length, cloudPlanned: inv.cloud.matches.length, pendingCloud: inv.pendingCloud, retiring, failed: failures })
       : out.write(inv.move.length || retiring ? '  dry run     nothing written\n' : failures.length ? '  dry run     blocked records must be resolved\n' : '  nothing to move\n')
   }
-  const result = await executeMove(from, to, paths, { report, cloud, cloudRequested: args.cloud, cloudError, requestedAt, approve: args.restartApproved, moveOnly: args.moveOnly, summary })
+  const result = await executeMove(from, to, paths, { report, cloud, cloudRequested: args.cloud, cloudError, cloudLocked, requestedAt, approve: args.restartApproved, moveOnly: args.moveOnly, summary })
   return showMove(await completeActiveCloud(result, paths, { cloud, report }))
 }
 
