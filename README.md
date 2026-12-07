@@ -157,7 +157,7 @@ To    ↑↓ move · enter confirm
 | `sessions` | list each account's sessions with title, folder, last activity, and whether it is open or archived |
 | `history` | list past moves, newest first, with what is still unfinished |
 | `--session <id>` | with `--from` and `--to`, move only these sessions, repeatable, by the id `sessions` prints |
-| `menubar` | install the menubar app, or the desktop app on Windows, `--snapshot <png>` renders the live panel on macOS, `--remove` uninstalls |
+| `menubar` | install the menubar app, or the desktop app on Windows, `--snapshot <png>` renders the live panel on macOS, `--hosted` runs the Windows app inside PowerShell, `--remove` uninstalls |
 | `--from <match> --to <match>` | skip the picker, repeat `--from`, match on email, org name, or uuid prefix |
 | `--cloud` | reconcile the active source's Remote Control copies, queue the rest |
 | `--json` | one event per line |
