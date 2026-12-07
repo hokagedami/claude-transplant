@@ -14,6 +14,7 @@ using System.Windows.Forms;
 static class Program {
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr window, int command);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string windowClass, string title);
 
     static int Print(IEnumerable<string> lines) {
         var text = Encoding.UTF8.GetBytes(String.Join("\n", lines));
@@ -22,16 +23,19 @@ static class Program {
     }
 
     static void ShowRunningWindow() {
-        var current = Process.GetCurrentProcess();
-        foreach (var other in Process.GetProcessesByName(current.ProcessName)) {
-            if (other.Id == current.Id || other.MainWindowHandle == IntPtr.Zero) continue;
-            ShowWindow(other.MainWindowHandle, 9);
-            SetForegroundWindow(other.MainWindowHandle);
-        }
+        var window = FindWindow(null, MainForm.Title);
+        if (window == IntPtr.Zero) return;
+        ShowWindow(window, 9);
+        SetForegroundWindow(window);
     }
 
     [STAThread]
     static int Main(string[] args) {
+        string configFile = null;
+        if (args.Length >= 2 && args[0] == "--config") {
+            configFile = args[1];
+            args = args.Skip(2).ToArray();
+        }
         if (args.Length == 2 && args[0] == "--describe") return Print(MainForm.Describe(Account.Parse(File.ReadAllText(args[1]))));
         if (args.Length == 2 && args[0] == "--move-plan") {
             var listed = Account.Parse(File.ReadAllText(args[1])) ?? new List<Account>();
@@ -74,7 +78,7 @@ static class Program {
             if (!created) { ShowRunningWindow(); return 0; }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new MainForm(Config.Load()));
+            Application.Run(new MainForm(Config.Load(configFile)));
         }
         return 0;
     }
@@ -124,8 +128,8 @@ class Config {
     public string Node;
     public string Script;
     public string[] NodeArgs;
-    public static Config Load() {
-        var row = Json.Parse(File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "app.json"))) as IDictionary<string, object>;
+    public static Config Load(string file) {
+        var row = Json.Parse(File.ReadAllText(file ?? Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "app.json"))) as IDictionary<string, object>;
         return new Config {
             Node = Json.Text(row, "node"),
             Script = Json.Text(row, "script"),
@@ -288,6 +292,7 @@ static class MoveRequest {
 }
 
 class MainForm : Form {
+    public const string Title = "Claude Transplant";
     readonly Config config;
     readonly ListBox accountList = new ListBox { Dock = DockStyle.Fill, DrawMode = DrawMode.OwnerDrawFixed, ItemHeight = 46, IntegralHeight = false };
     readonly TabControl tabs = new TabControl { Dock = DockStyle.Fill };
@@ -327,7 +332,7 @@ class MainForm : Form {
 
     public MainForm(Config config) {
         this.config = config;
-        Text = "Claude Transplant";
+        Text = Title;
         Icon = Glyph();
         StartPosition = FormStartPosition.CenterScreen;
         ClientSize = new Size(980, 620);

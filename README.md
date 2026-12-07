@@ -98,7 +98,7 @@ This removes the app and its Start menu shortcut. Receipts and quarantine stay i
 
 - `Unsupported platform ... wanted {"os":"darwin"}`: you ran the npm package. Use the `github:hokagedami/claude-transplant` commands above.
 - `running scripts is disabled on this system`: PowerShell is blocking `npx.ps1`. Run the same command in Command Prompt, or type `npx.cmd` instead of `npx`.
-- `Windows did not allow ... to start`: the app was built, but security software, Smart App Control or a company policy blocks new unsigned programs. Ask for that file to be allowed, or use the CLI, which needs no extra program.
+- `Windows did not allow ... to start`: security software, Smart App Control or a company policy blocks new unsigned programs. The install then switches by itself to running the app inside Windows PowerShell, which is already on the machine and signed by Microsoft, and the Start menu shortcut opens it that way. `menubar --hosted` chooses that from the start. If the policy also restricts PowerShell, use the CLI, which needs no window.
 - The window shows no accounts after Node is upgraded or moved: it remembers the `node.exe` it was installed with, so run the install command again.
 - Cloud cleanup fails with an error about `node:sqlite`: Node is older than 22.13. Upgrade Node, then run the install command again.
 
@@ -125,6 +125,7 @@ The Windows counterpart of the menubar, a window opened from the Start menu.
 - The History tab lists past moves with when, from, to, how many moved and whether anything is unfinished. Undo last move, Finish and Keep local run the same CLI commands.
 - Closing the window while a move runs asks first. The move continues and `finish` picks it up later.
 - Bundles its own CLI, so rerun `menubar` after upgrading. The macOS panel's demo, snapshot and update notice are not part of it.
+- `menubar --hosted` installs the same window to run inside Windows PowerShell instead of as its own program. PowerShell compiles `app.cs` in memory each time it opens, about two seconds, so no unsigned `.exe` has to start. The install falls back to this when Windows refuses to start the built program.
 - Files live in the `app` folder inside the tool's folder. The CLI and receipts are shared with the app, so either can undo the other's move.
 
 ## CLI

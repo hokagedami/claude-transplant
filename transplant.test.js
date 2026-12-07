@@ -10,7 +10,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
-import { accounts, cloudClient, conversation, conversationMatch, executeMove, finishHeld, finishPending, finishWorkflow, idleTimeouts, inventory, keepLocal, layout, memoryBudget, menubarHeapMiB, move, normalize, parseProcesses, parseWindowsProcesses, pendingPresentation, quitCommand, windowsLogin, windowsUnprotect, windowsUserAgent, readReceipt, receiptSummary, restartPlan, semantic, signedIn, step, sweep, undo, verifyPlaced, windowsLockHelper, withDesktopRestart, writeNew } from './transplant.js'
+import { accounts, cloudClient, conversation, conversationMatch, executeMove, finishHeld, finishPending, finishWorkflow, idleTimeouts, inventory, keepLocal, layout, memoryBudget, menubarHeapMiB, move, normalize, parseProcesses, parseWindowsProcesses, pendingPresentation, quitCommand, windowsLogin, windowsUnprotect, windowsUserAgent, windowsHostCommand, readReceipt, receiptSummary, restartPlan, semantic, signedIn, step, sweep, undo, verifyPlaced, windowsLockHelper, withDesktopRestart, writeNew } from './transplant.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const fixtureCommand = run => (file, ...args) => {
@@ -12062,26 +12062,55 @@ test('with the Store build the app lives beside Desktop data and a tray from an 
   assert.equal(await stat(relocatedTray).catch(() => null), null)
 })
 
-test('an app that Windows refuses to start is reported in words, not as a bare spawn error', { skip: process.platform !== 'win32' }, async () => {
-  const h = await home()
-  const setup = `
-    import { writeFileSync } from 'node:fs'
-    const syntheticSpawn = childProcess.spawnSync, syntheticAsync = childProcess.spawn
-    childProcess.spawnSync = (file, args, ...rest) => {
-      if (/csc\\.exe$/i.test(file)) { writeFileSync(args.find(arg => arg.startsWith('-out:')).slice(5), 'synthetic tray'); return { status: 0, stdout: '', stderr: '' } }
-      if (/taskkill\\.exe$/i.test(file) || /powershell\\.exe$/i.test(file) && /WScript\\.Shell/.test(args.at(-1))) return { status: 0, stdout: '', stderr: '' }
-      return syntheticSpawn(file, args, ...rest)
-    }
-    childProcess.spawn = (file, args, ...rest) => {
-      if (/Claude Transplant\\.exe$/i.test(file)) throw Object.assign(new Error('spawn EPERM'), { code: 'EPERM', syscall: 'spawn' })
-      return syntheticAsync(file, args, ...rest)
-    }
-  `
-  const result = await cli(h.root, ['menubar'], setup)
-  assert.notEqual(result.code, 0)
-  assert.doesNotMatch(result.stderr, /^claude-transplant: spawn EPERM$/m)
-  assert.match(result.stderr, /Windows did not allow .*Claude Transplant\.exe.* to start/)
-  assert.match(result.stderr, /security software|Smart App Control/)
+test('an app that Windows refuses to start, or menubar --hosted, runs inside Windows PowerShell from the same shortcut', { skip: process.platform !== 'win32' }, async () => {
+  for (const mode of ['refused', 'hosted']) {
+    const h = await home(), log = path.join(h.root, 'native-calls.jsonl')
+    const setup = `
+      import { appendFileSync, writeFileSync } from 'node:fs'
+      const record = (name, detail) => appendFileSync(${JSON.stringify(log)}, JSON.stringify({ name, detail }) + '\\n')
+      const syntheticSpawn = childProcess.spawnSync, syntheticAsync = childProcess.spawn
+      childProcess.spawnSync = (file, args, ...rest) => {
+        if (/csc\\.exe$/i.test(file)) { writeFileSync(args.find(arg => arg.startsWith('-out:')).slice(5), 'synthetic app'); return { status: 0, stdout: '', stderr: '' } }
+        if (/taskkill\\.exe$/i.test(file)) return { status: 0, stdout: '', stderr: '' }
+        if (/powershell\\.exe$/i.test(file) && /WScript\\.Shell/.test(args.at(-1))) { record('shortcut', args.at(-1)); return { status: 0, stdout: '', stderr: '' } }
+        if (/powershell\\.exe$/i.test(file) && /^Start-Process /.test(args.at(-1))) { record('opened', args.at(-1)); return { status: 0, stdout: '', stderr: '' } }
+        return syntheticSpawn(file, args, ...rest)
+      }
+      childProcess.spawn = (file, args, ...rest) => {
+        if (/Claude Transplant\\.exe$/i.test(file)) { record('program', file); throw Object.assign(new Error('spawn EPERM'), { code: 'EPERM', syscall: 'spawn' }) }
+        return syntheticAsync(file, args, ...rest)
+      }
+    `
+    const result = await cli(h.root, mode === 'hosted' ? ['menubar', '--hosted'] : ['menubar'], setup)
+    assert.equal(result.code, 0, result.stderr)
+    assert.match(result.stdout, /app installed/)
+    assert.match(result.stdout, /inside Windows PowerShell/)
+    assert.equal(/did not allow/.test(result.stdout), mode === 'refused')
+    const app = path.join(h.paths.state, 'app'), calls = lines(await readFile(log, 'utf8'))
+    assert.deepEqual(calls.map(call => call.name), mode === 'hosted' ? ['shortcut', 'opened'] : ['shortcut', 'program', 'shortcut', 'opened'])
+    assert.equal(await readFile(path.join(app, 'app.cs'), 'utf8'), await readFile(path.join(here, 'app.cs'), 'utf8'))
+    const shortcut = calls.filter(call => call.name === 'shortcut').at(-1).detail
+    assert.ok(shortcut.includes(path.join(app, 'app.cs')) && shortcut.includes(path.join(app, 'app.json')) && shortcut.includes('--config'), shortcut)
+    assert.match(shortcut, /powershell\.exe/i)
+    assert.match(shortcut, /-NoProfile -WindowStyle Hidden -Command "/)
+    assert.equal(shortcut.split('"').length, 3, shortcut)
+    assert.ok(calls.at(-1).detail.includes(path.join(h.root, 'AppData', 'Roaming', 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Claude Transplant.lnk')))
+  }
+  const refused = await cli((await home()).root, ['--hosted'])
+  assert.notEqual(refused.code, 0)
+  assert.match(refused.stderr, /--hosted requires menubar/)
+})
+
+test('the app hosted by Windows PowerShell runs the same code as the built program', { skip: process.platform !== 'win32' }, async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'transplant-hosted-')), sample = path.join(dir, "it's accounts.json"), config = path.join(dir, 'app.json')
+  await writeFile(sample, JSON.stringify([{ account: 'a', org: 'o', label: 'p@example.com · Personal', sessions: 37, active: true, signedIn: true }]))
+  await writeFile(config, JSON.stringify({ node: process.execPath, script: path.join(here, 'transplant.js'), nodeArgs: [] }))
+  const shell = path.win32.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+  for (const args of [['--describe', sample], ['--config', config, '--describe', sample]]) {
+    const hosted = spawnSync(shell, ['-NoProfile', '-NonInteractive', '-Command', windowsHostCommand(path.join(here, 'app.cs'), args)], { encoding: 'utf8' })
+    assert.equal(hosted.status, 0, hosted.stderr)
+    assert.equal(hosted.stdout.trim(), 'p@example.com · Personal · 37 sessions · signed in')
+  }
 })
 
 test('the Windows app compiles and describes accounts, sessions and waiting work', { skip: process.platform !== 'win32' }, async () => {
