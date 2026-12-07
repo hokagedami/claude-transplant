@@ -54,11 +54,14 @@ const HELP = `claude-transplant   move Claude Code history between accounts
   claude-transplant finish      recover interrupted transfers, finish held records or active-source cloud work
   claude-transplant keep-local  cancel held work and cloud checks, keep completed moves
   claude-transplant accounts    list accounts
+  claude-transplant sessions    list each account's sessions
+  claude-transplant history     list past moves, newest first
   claude-transplant restart     plan an explicit Desktop restart
   claude-transplant sweep       verify placed metadata and retry the active pending source
   claude-transplant menubar     install the menubar app, --snapshot <png>, --remove uninstalls
 
   --from <match> --to <match>   skip the picker, match on email, org name, or uuid prefix
+  --session <id>                with --from and --to, move only these sessions, repeatable
   --cloud                       reconcile active source, queue remaining local work and known source mirrors
   --move-only                   move eligible records without restarting Desktop
   --restart-approved <token>    execute the exact restart plan previously displayed
@@ -5404,12 +5407,13 @@ async function menubar(paths, remove, snapshot) {
 }
 
 function parse(argv) {
-  const args = { from: [], to: null, cmd: null, dry: false, cloud: false, json: false, help: false, version: false, remove: false, snapshot: null, restartApproved: null, moveOnly: false, leaveChecks: [] }
+  const args = { from: [], sessions: [], to: null, cmd: null, dry: false, cloud: false, json: false, help: false, version: false, remove: false, snapshot: null, restartApproved: null, moveOnly: false, leaveChecks: [] }
   const value = (i) => { if (argv[i] === undefined || argv[i].startsWith('-')) throw new Error(`${argv[i - 1]} needs a value`); return argv[i] }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     if (a === '--from') args.from.push(value(++i))
     else if (a === '--to') args.to = value(++i)
+    else if (a === '--session') args.sessions.push(value(++i))
     else if (a === '--dry-run') args.dry = true
     else if (a === '--cloud') args.cloud = true
     else if (a === '--move-only') args.moveOnly = true
@@ -5424,9 +5428,10 @@ function parse(argv) {
     else throw new Error(`unknown argument ${a}`)
   }
   if ((args.from.length > 0) !== Boolean(args.to)) throw new Error('--from and --to go together')
+  if (args.sessions.length && (!args.to || args.cmd)) throw new Error('--session needs --from and --to')
   if ((args.help || args.version) && argv.length > 1) throw new Error(`${args.help ? '--help' : '--version'} goes alone`)
   const incompatible = args.from.length || args.to || args.dry || args.cloud || args.remove || args.snapshot
-  if (['accounts', 'keep-local', 'sweep'].includes(args.cmd) && (incompatible || args.restartApproved || args.moveOnly)) throw new Error(`${args.cmd} accepts only --json`)
+  if (['accounts', 'sessions', 'history', 'keep-local', 'sweep'].includes(args.cmd) && (incompatible || args.restartApproved || args.moveOnly)) throw new Error(`${args.cmd} accepts only --json`)
   if (['finish', 'undo'].includes(args.cmd) && (incompatible || args.cmd === 'undo' && args.moveOnly)) throw new Error(`${args.cmd} accepts only --json and --restart-approved`)
   if (args.restartApproved != null && !/^[a-f0-9]{64}$/.test(args.restartApproved)) throw new Error('restart approval token must be the one displayed by the engine')
   if (args.moveOnly && (args.restartApproved || args.dry || (args.cmd && args.cmd !== 'finish'))) throw new Error('--move-only applies only to a move or held continuation')
@@ -5704,12 +5709,41 @@ async function main(argv) {
     const width = Math.max(...all.map((a) => a.label.length))
     return out.write(`${all.map((a) => `  ${a.label.padEnd(width)}  ${a.stats}`).join('\n')}\n`)
   }
+  if (args.cmd === 'sessions') {
+    const running = workers(processTable(paths.claudeApp))
+    const rows = all.map(account => ({ account: account.account, org: account.org, label: account.label, active: account.active, signedIn: account.signedIn,
+      sessions: [...account.sessions].sort((a, b) => b.activeAt - a.activeAt).map(session => ({ id: session.id, sessionId: session.record.sessionId ?? null, title: session.title, cwd: session.cwd,
+        archived: session.archived, activeAt: session.activeAt, open: ownsWorker(running, session.id, session.record.sessionId) })) }))
+    if (args.json) return emit(rows)
+    return out.write(`${rows.flatMap(row => [row.label, ...row.sessions.map(session => `  ${session.id ?? session.sessionId}  ${ago(session.activeAt)}  ${session.title || 'Untitled'}${session.open ? '  open' : ''}${session.archived ? '  archived' : ''}`)]).join('\n')}\n`)
+  }
+  if (args.cmd === 'history') {
+    const names = (await receipts(paths)).reverse(), latest = (await latestReceipt(paths))?.file ?? null
+    const rows = []
+    for (const name of names) {
+      const file = path.join(paths.state, name), receipt = await readJson(file).catch(() => null)
+      if (!receipt) continue
+      rows.push({ receipt: file, startedAt: receipt.startedAt ?? null, from: (receipt.fromAccounts ?? []).map(source => source.label), to: receipt.to ?? null, moved: receipt.sessions?.length ?? 0,
+        held: heldCount(receipt.held ?? []), failed: (receipt.failed ?? []).filter(row => !row.cloudAccount).length, pendingCloud: openCloudChecks(receipt).length,
+        open: Boolean(receipt.held?.length || openCloudChecks(receipt).length || needsRecovery(receipt)), latest: file === latest })
+    }
+    if (args.json) return emit(rows)
+    if (!rows.length) return out.write('no moves yet\n')
+    return out.write(`${rows.map(row => `  ${row.startedAt ?? '-'}  ${count(row.moved)} moved  ${row.from.join(', ')} → ${row.to}${row.open ? '  unfinished' : ''}`).join('\n')}\n`)
+  }
   if (args.cmd) throw new Error(`unknown command ${args.cmd}`)
   let from
   let to
   if (args.to) {
     from = args.from.map((sel) => find(all, sel))
     to = find(all, args.to)
+    if (args.sessions.length) {
+      const wanted = new Set(args.sessions), chosen = (session) => wanted.has(session.id) || wanted.has(session.record.sessionId)
+      const found = new Set(from.flatMap(account => account.sessions.filter(chosen).flatMap(session => [session.id, session.record.sessionId])))
+      const absent = args.sessions.filter(sel => !found.has(sel))
+      if (absent.length) throw new Error(`"${absent.join('", "')}" matches no session in ${from.map(account => account.label).join(', ')}`)
+      from = from.map(account => ({ ...account, sessions: account.sessions.filter(chosen), unreadable: [] }))
+    }
   } else {
     if (!process.stdin.isTTY) throw new Error('no terminal, pass --from and --to')
     from = await pick('From', all, true)

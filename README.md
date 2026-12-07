@@ -153,6 +153,9 @@ To    ↑↓ move · enter confirm
 | `--dry-run` | plan only, write nothing |
 | `undo` | restore the last move, refused if a moved session changed or is still open, a new fork needs its parent, or a source can't be restored |
 | `accounts` | list accounts |
+| `sessions` | list each account's sessions with title, folder, last activity, and whether it is open or archived |
+| `history` | list past moves, newest first, with what is still unfinished |
+| `--session <id>` | with `--from` and `--to`, move only these sessions, repeatable, by the id `sessions` prints |
 | `menubar` | install the menubar app, or the tray app on Windows, `--snapshot <png>` renders the live panel on macOS, `--remove` uninstalls |
 | `--from <match> --to <match>` | skip the picker, repeat `--from`, match on email, org name, or uuid prefix |
 | `--cloud` | reconcile the active source's Remote Control copies, queue the rest |
@@ -166,7 +169,7 @@ Every command may write the tool's own folder, `~/Library/Application Support/cl
 
 | Command | Beyond the tool's own folder |
 |---|---|
-| `accounts`, `--dry-run`, `--version`, `keep-local` | nothing, `--dry-run --cloud` also reads Remote Control metadata over the network |
+| `accounts`, `sessions`, `history`, `--dry-run`, `--version`, `keep-local` | nothing, `--dry-run --cloud` also reads Remote Control metadata over the network |
 | `restart` without a token | nothing beyond the recovery above |
 | move, `finish`, `sweep`, `undo` | Desktop session records and scheduled task registries under `claude-code-sessions`, local Remote Control bridge metadata in shared transcripts |
 | `--restart-approved <token>` | quits and reopens Claude Desktop around the operation |

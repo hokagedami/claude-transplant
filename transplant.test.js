@@ -248,6 +248,78 @@ test('the CLI moves again while Desktop holds its login, leaving the earlier mov
   }
 })
 
+test('sessions lists each account\'s sessions newest first with what a chooser needs', async () => {
+  const h = await home(), older = id(9801), newer = id(9802), archived = id(9803)
+  await h.record('P', older, { title: 'Older work', cwd: '/tmp/alpha', lastActivityAt: 1000 })
+  await h.record('P', newer, { title: 'Newer work', cwd: '/tmp/beta', lastActivityAt: 3000 })
+  await h.record('T', archived, { title: 'Shelved', cwd: '/tmp/gamma', lastActivityAt: 2000, isArchived: true })
+  const listed = await cli(h.root, ['sessions', '--json'])
+  assert.equal(listed.code, 0, listed.stderr)
+  const rows = JSON.parse(listed.stdout), personal = rows.find(row => row.account === h.acct.P && row.org === h.org.P), team = rows.find(row => row.account === h.acct.T)
+  assert.equal(personal.label, 'p@example.com · Personal P')
+  assert.deepEqual(personal.sessions, [
+    { id: newer, sessionId: `local_${newer}`, title: 'Newer work', cwd: '/tmp/beta', archived: false, activeAt: 3000, open: false },
+    { id: older, sessionId: `local_${older}`, title: 'Older work', cwd: '/tmp/alpha', archived: false, activeAt: 1000, open: false }
+  ])
+  assert.deepEqual(team.sessions.map(row => [row.title, row.archived]), [['Shelved', true]])
+  assert.deepEqual(rows.find(row => row.account === h.acct.Z).sessions, [])
+  assert.match((await cli(h.root, ['sessions'])).stdout, /Newer work/)
+  const refused = await cli(h.root, ['sessions', '--cloud'])
+  assert.notEqual(refused.code, 0)
+  assert.match(refused.stderr, /sessions accepts only --json/)
+})
+
+test('--session moves only the chosen sessions and leaves the rest of the account in place', async () => {
+  const h = await home(), stay = id(9811), go = id(9812), also = id(9813)
+  for (const [sid, seed] of [[stay, 641], [go, 651], [also, 661]]) {
+    await h.write(sid, branchEntries(2, sid, seed))
+    await h.record('P', sid, rehomeRecord({ title: `Work ${sid.slice(-2)}` }))
+  }
+  const names = async account => (await readdir(h.dir(account))).filter(name => name.startsWith('local_')).sort()
+  const unknown = await cli(h.root, ['--from', 'p@example.com', '--to', 'z@example.com', '--session', id(9899), '--json'])
+  assert.notEqual(unknown.code, 0)
+  assert.match(unknown.stderr + unknown.stdout, /matches no session/)
+  assert.equal((await names('P')).length, 3)
+  const alone = await cli(h.root, ['--session', go])
+  assert.notEqual(alone.code, 0)
+  assert.match(alone.stderr, /--session needs --from and --to/)
+  const moved = await cli(h.root, ['--from', 'p@example.com', '--to', 'z@example.com', '--session', go, '--session', `local_${also}`, '--json'])
+  assert.equal(moved.code, 0, moved.stderr + moved.stdout)
+  const done = lines(moved.stdout).find(row => row.done)
+  assert.equal(done.ok, true, JSON.stringify(done))
+  assert.equal(done.moved, 2)
+  assert.deepEqual(await names('P'), [`local_${stay}.json`])
+  assert.deepEqual(await names('Z'), [`local_${also}.json`, `local_${go}.json`].sort())
+  const undone = await cli(h.root, ['undo', '--json'])
+  assert.equal(undone.code, 0, undone.stderr + undone.stdout)
+  assert.equal((await names('P')).length, 3)
+  assert.deepEqual(await names('Z'), [])
+})
+
+test('history lists past moves newest first with where they went and what is still open', async () => {
+  const h = await home(), first = id(9821), second = id(9822)
+  await h.write(first, branchEntries(2, first, 671))
+  await h.write(second, branchEntries(2, second, 681))
+  await h.record('P', first, rehomeRecord())
+  await h.record('T', second, rehomeRecord())
+  assert.deepEqual(JSON.parse((await cli(h.root, ['history', '--json'])).stdout), [])
+  for (const from of ['p@example.com', 't@example.com']) {
+    const moved = await cli(h.root, ['--from', from, '--to', 'z@example.com', '--json'])
+    assert.equal(moved.code, 0, moved.stderr + moved.stdout)
+  }
+  const listed = await cli(h.root, ['history', '--json'])
+  assert.equal(listed.code, 0, listed.stderr)
+  const rows = JSON.parse(listed.stdout)
+  assert.equal(rows.length, 2)
+  assert.ok(rows[0].startedAt >= rows[1].startedAt)
+  assert.deepEqual(rows.map(row => [row.from, row.to, row.moved, row.latest, row.open]), [
+    [['t@example.com · Team T'], 'z@example.com · Personal', 1, true, false],
+    [['p@example.com · Personal P'], 'z@example.com · Personal', 1, false, false]
+  ])
+  assert.ok(rows.every(row => typeof row.receipt === 'string' && row.receipt.endsWith('.json')))
+  assert.match((await cli(h.root, ['history'])).stdout, /t@example\.com · Team T/)
+})
+
 test('Finish that meets a locked Desktop login leaves that source\'s Remote Control copies in place', async () => {
   const f = await pendingOrganizations({ orgs: ['P'] })
   let attempts = 0
