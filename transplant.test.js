@@ -11941,9 +11941,12 @@ test('synthetic menubar installation reports the package version without invokin
   }
 })
 
-test('Windows tray installation builds once, starts at sign-in and removes cleanly', { skip: process.platform !== 'win32' }, async () => {
+test('Windows app installation builds once, adds a Start Menu shortcut, drops the tray start-up entry and removes cleanly', { skip: process.platform !== 'win32' }, async () => {
   const h = await home(), log = path.join(h.root, 'native-calls.jsonl')
-  const startup = path.join(h.root, 'AppData', 'Roaming', 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', 'Claude Transplant.lnk')
+  const programs = path.join(h.root, 'AppData', 'Roaming', 'Microsoft', 'Windows', 'Start Menu', 'Programs')
+  const startup = path.join(programs, 'Claude Transplant.lnk'), trayStartup = path.join(programs, 'Startup', 'Claude Transplant.lnk')
+  await mkdir(path.dirname(trayStartup), { recursive: true })
+  await writeFile(trayStartup, 'older tray shortcut')
   const setup = `
     import { appendFileSync, writeFileSync, mkdirSync } from 'node:fs'
     import nodePath from 'node:path'
@@ -11970,14 +11973,15 @@ test('Windows tray installation builds once, starts at sign-in and removes clean
       return syntheticAsync(file, args, ...rest)
     }
   `
-  const tray = path.join(h.paths.state, 'tray')
+  const tray = path.join(h.paths.state, 'app')
   for (let attempt = 0; attempt < 2; attempt++) {
     const result = await cli(h.root, ['menubar'], setup)
     assert.equal(result.code, 0, result.stderr)
-    assert.match(result.stdout, /tray installed/)
+    assert.match(result.stdout, /app installed/)
+    assert.equal(await stat(trayStartup).catch(() => null), null)
     const { stdout } = await promisify(execFile)(process.execPath, [path.join(tray, 'transplant.js'), '--version'], { env: { ...process.env, HOME: h.root, USERPROFILE: h.root } })
     assert.equal(stdout.trim(), JSON.parse(await readFile(path.join(here, 'package.json'))).version)
-    const config = JSON.parse(await readFile(path.join(tray, 'tray.json')))
+    const config = JSON.parse(await readFile(path.join(tray, 'app.json')))
     assert.deepEqual(config, { node: process.execPath, script: path.join(tray, 'transplant.js'), nodeArgs: [`--max-old-space-size=${menubarHeapMiB()}`] })
   }
   const calls = lines(await readFile(log, 'utf8'))
@@ -11995,7 +11999,7 @@ test('Windows tray installation builds once, starts at sign-in and removes clean
   assert.equal(await stat(`${tray}.building`).catch(() => null), null)
   const removed = await exiting(() => cli(h.root, ['menubar', '--remove'], setup))
   assert.equal(removed.code, 0, removed.stderr)
-  assert.match(removed.stdout, /tray removed/)
+  assert.match(removed.stdout, /app removed/)
   assert.equal(await stat(tray).catch(() => null), null)
   assert.equal(await stat(startup).catch(() => null), null)
   assert.equal(lines(await readFile(log, 'utf8')).at(-1).name, 'taskkill')
@@ -12004,7 +12008,7 @@ test('Windows tray installation builds once, starts at sign-in and removes clean
   assert.match(snapshot.stderr + snapshot.stdout, /snapshot.*macOS/)
 })
 
-test('with the Store build the tray lives beside Desktop data and a roaming tray from an older install is cleared', { skip: process.platform !== 'win32' }, async () => {
+test('with the Store build the app lives beside Desktop data and a tray from an older install is cleared', { skip: process.platform !== 'win32' }, async () => {
   const h = await home()
   const packaged = path.join(h.root, 'AppData', 'Local', 'Packages', 'Claude_pzs8sxrjxfjjc', 'LocalCache', 'Roaming')
   await mkdir(packaged, { recursive: true })
@@ -12027,7 +12031,7 @@ test('with the Store build the tray lives beside Desktop data and a roaming tray
   `
   const installed = await cli(h.root, ['menubar'], setup)
   assert.equal(installed.code, 0, installed.stderr)
-  const tray = path.join(packaged, 'claude-transplant', 'tray')
+  const tray = path.join(packaged, 'claude-transplant', 'app')
   assert.equal(await readFile(path.join(tray, 'Claude Transplant.exe'), 'utf8'), 'synthetic tray')
   assert.ok((await readFile(shortcuts, 'utf8')).includes(path.join(tray, 'Claude Transplant.exe')))
   assert.equal(await stat(path.join(legacy, 'tray')).catch(() => null), null)
@@ -12049,7 +12053,7 @@ test('with the Store build the tray lives beside Desktop data and a roaming tray
   await mkdir(path.join(relocated, 'claude_pzs8sxrjxfjjc', 'claude-code-sessions'), { recursive: true })
   const moved = await cli(h.root, ['menubar'], setup)
   assert.equal(moved.code, 0, moved.stderr)
-  const relocatedTray = path.join(relocated, 'claude-transplant', 'tray')
+  const relocatedTray = path.join(relocated, 'claude-transplant', 'app')
   assert.equal(await readFile(path.join(relocatedTray, 'Claude Transplant.exe'), 'utf8'), 'synthetic tray')
   assert.ok((await readFile(shortcuts, 'utf8')).trim().split('\n').at(-1).includes(path.join(relocatedTray, 'Claude Transplant.exe')))
   assert.equal(await stat(tray).catch(() => null), null)
@@ -12058,7 +12062,7 @@ test('with the Store build the tray lives beside Desktop data and a roaming tray
   assert.equal(await stat(relocatedTray).catch(() => null), null)
 })
 
-test('a tray that Windows refuses to start is reported in words, not as a bare spawn error', { skip: process.platform !== 'win32' }, async () => {
+test('an app that Windows refuses to start is reported in words, not as a bare spawn error', { skip: process.platform !== 'win32' }, async () => {
   const h = await home()
   const setup = `
     import { writeFileSync } from 'node:fs'
@@ -12080,10 +12084,10 @@ test('a tray that Windows refuses to start is reported in words, not as a bare s
   assert.match(result.stderr, /security software|Smart App Control/)
 })
 
-test('the Windows tray compiles and describes accounts, sessions and waiting work', { skip: process.platform !== 'win32' }, async () => {
+test('the Windows app compiles and describes accounts, sessions and waiting work', { skip: process.platform !== 'win32' }, async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'transplant-tray-')), exe = path.join(dir, 'tray.exe'), sample = path.join(dir, 'accounts.json')
   const build = spawnSync(path.win32.join(process.env.SystemRoot, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'),
-    ['-nologo', '-target:winexe', `-out:${exe}`, '-r:System.Web.Extensions.dll', '-r:System.Windows.Forms.dll', '-r:System.Drawing.dll', path.join(here, 'tray.cs')], { encoding: 'utf8' })
+    ['-nologo', '-target:winexe', `-out:${exe}`, '-r:System.Web.Extensions.dll', '-r:System.Windows.Forms.dll', '-r:System.Drawing.dll', path.join(here, 'app.cs')], { encoding: 'utf8' })
   assert.equal(build.status, 0, build.stdout + build.stderr)
   await writeFile(sample, JSON.stringify([{ account: 'a', org: 'o', label: 'p@example.com · Personal', sessions: 37, active: true, signedIn: true },
     { account: 'b', org: 'q', label: 't@example.com · Team', sessions: 1, pending: 'local', pendingAction: 'restart' }, { account: 'c', org: 'r', label: 'u@example.com', pending: 'undo', pendingAction: 'sign-in' }]))
@@ -12095,10 +12099,10 @@ test('the Windows tray compiles and describes accounts, sessions and waiting wor
   assert.equal(spawnSync(exe, ['--describe', sample], { encoding: 'utf8' }).stdout, 'No Claude Desktop accounts found')
 })
 
-test('the Windows tray move window starts from the signed-in account toward the most recent other one', { skip: process.platform !== 'win32' }, async () => {
+test('the Windows app move defaults start from the signed-in account toward the most recent other one', { skip: process.platform !== 'win32' }, async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'transplant-tray-')), exe = path.join(dir, 'tray.exe'), sample = path.join(dir, 'accounts.json')
   const build = spawnSync(path.win32.join(process.env.SystemRoot, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'),
-    ['-nologo', '-target:winexe', `-out:${exe}`, '-r:System.Web.Extensions.dll', '-r:System.Windows.Forms.dll', '-r:System.Drawing.dll', path.join(here, 'tray.cs')], { encoding: 'utf8' })
+    ['-nologo', '-target:winexe', `-out:${exe}`, '-r:System.Web.Extensions.dll', '-r:System.Windows.Forms.dll', '-r:System.Drawing.dll', path.join(here, 'app.cs')], { encoding: 'utf8' })
   assert.equal(build.status, 0, build.stdout + build.stderr)
   const now = Date.now()
   const plan = async (rows) => {
@@ -12116,10 +12120,45 @@ test('the Windows tray move window starts from the signed-in account toward the 
   assert.deepEqual(await plan([{ ...company, active: false }, personal]), ['to: none', 'Choose the account to move sessions to', 'button: Move'])
 })
 
-test('the Windows tray progress window follows move events to a finished summary', { skip: process.platform !== 'win32' }, async () => {
+test('the Windows app shows sessions, filters them, lists history and builds the move it will run', { skip: process.platform !== 'win32' }, async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'transplant-app-')), exe = path.join(dir, 'app.exe'), sample = path.join(dir, 'sample.json')
+  const build = spawnSync(path.win32.join(process.env.SystemRoot, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'),
+    ['-nologo', '-target:winexe', `-out:${exe}`, '-r:System.Web.Extensions.dll', '-r:System.Windows.Forms.dll', '-r:System.Drawing.dll', path.join(here, 'app.cs')], { encoding: 'utf8' })
+  assert.equal(build.status, 0, build.stdout + build.stderr)
+  const show = async (mode, data, ...rest) => {
+    await writeFile(sample, JSON.stringify(data))
+    const result = spawnSync(exe, [mode, sample, ...rest], { encoding: 'utf8' })
+    assert.equal(result.status, 0, result.stderr)
+    return result.stdout.split('\n')
+  }
+  const now = 1800000000000, minute = 60000, hour = 60 * minute, day = 24 * hour
+  const sessions = [{ account: 'a', org: 'o', label: 'p@example.com · Personal', sessions: [
+    { id: 'id-1', sessionId: 'local_id-1', title: 'Fix the login page', cwd: 'C:\\work\\web-shop', archived: false, activeAt: now - 30000, open: true },
+    { id: 'id-2', sessionId: 'local_id-2', title: '', cwd: '/home/me/notes', archived: true, activeAt: now - 5 * minute, open: false },
+    { id: null, sessionId: 'local_id-3', title: 'Quarterly report', cwd: 'D:\\docs\\', archived: true, activeAt: now - 3 * hour, open: true },
+    { id: 'id-4', sessionId: 'local_id-4', title: 'Login tests', cwd: '', archived: false, activeAt: now - 9 * day, open: false }] }]
+  assert.deepEqual(await show('--sessions-view', sessions, String(now), '0', ''), [
+    'id-1 | Fix the login page | web-shop | just now | Open now',
+    'id-2 | Untitled | notes | 5m ago | Archived',
+    'local_id-3 | Quarterly report | docs | 3h ago | Open now, archived',
+    'id-4 | Login tests |  | 9d ago | '])
+  assert.deepEqual((await show('--sessions-view', sessions, String(now), '0', 'LOGIN')).map(line => line.split(' | ')[0]), ['id-1', 'id-4'])
+  assert.deepEqual((await show('--sessions-view', sessions, String(now), '0', 'docs')).map(line => line.split(' | ')[0]), ['local_id-3'])
+  assert.deepEqual(await show('--sessions-view', sessions, String(now), '0', 'nothing matches'), [''])
+  assert.deepEqual(await show('--history-view', [
+    { receipt: 'C:\\state\\b.json', startedAt: new Date(now - 2 * hour).toISOString(), from: ['t@example.com · Team'], to: 'p@example.com · Personal', moved: 12, held: 2, failed: 0, pendingCloud: 0, open: true, latest: true },
+    { receipt: 'C:\\state\\a.json', startedAt: new Date(now - 3 * day).toISOString(), from: ['a@example.com · One', 'b@example.com · Two'], to: 't@example.com · Team', moved: 1, held: 0, failed: 0, pendingCloud: 0, open: false, latest: false }
+  ], String(now)), [
+    '2h ago | t@example.com · Team | p@example.com · Personal | 12 sessions | Unfinished, 2 waiting',
+    '3d ago | a@example.com · One, b@example.com · Two | t@example.com · Team | 1 session | Done'])
+  assert.deepEqual(await show('--move-args', { from: 'a o', to: 'b q', total: 3, sessions: ['id-1', 'local_id-3'] }), ['--from', 'a o', '--to', 'b q', '--session', 'id-1', '--session', 'local_id-3', '--cloud', '--json'])
+  assert.deepEqual(await show('--move-args', { from: 'a o', to: 'b q', total: 2, sessions: ['id-1', 'id-2'] }), ['--from', 'a o', '--to', 'b q', '--cloud', '--json'])
+})
+
+test('the Windows app progress follows move events to a finished summary', { skip: process.platform !== 'win32' }, async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'transplant-tray-')), exe = path.join(dir, 'tray.exe'), events = path.join(dir, 'events.jsonl')
   const build = spawnSync(path.win32.join(process.env.SystemRoot, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'),
-    ['-nologo', '-target:winexe', `-out:${exe}`, '-r:System.Web.Extensions.dll', '-r:System.Windows.Forms.dll', '-r:System.Drawing.dll', path.join(here, 'tray.cs')], { encoding: 'utf8' })
+    ['-nologo', '-target:winexe', `-out:${exe}`, '-r:System.Web.Extensions.dll', '-r:System.Windows.Forms.dll', '-r:System.Drawing.dll', path.join(here, 'app.cs')], { encoding: 'utf8' })
   assert.equal(build.status, 0, build.stdout + build.stderr)
   const live = (stage, completed, total) => ({ stage, text: `${completed}/${total}`, live: true, completed, total })
   const left = (remainingCount) => ({ stage: 'sessions', text: 'Remaining sessions', live: true, sessionTotal: 4, remainingCount })

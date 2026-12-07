@@ -5278,32 +5278,36 @@ const compileMenubar = (source, binary) => {
 
 const windowsSystem = (...parts) => path.win32.join(process.env.SystemRoot ?? 'C:\\Windows', ...parts)
 
-async function windowsTray(paths, remove, snapshot) {
+async function windowsInstall(paths, remove, snapshot) {
   if (snapshot) throw new Error('menubar --snapshot renders the macOS panel only')
-  const tray = path.join(paths.state, 'tray')
-  const earlierTrays = [path.join(paths.home, 'AppData/Roaming/claude-transplant/tray'), path.join(storePackageRoaming(paths.home), 'claude-transplant/tray'), path.join(relocatedDesktopRoot(paths.home), 'claude-transplant/tray')]
-  const clearEarlierTrays = async () => {
-    const current = new Set([path.resolve(tray), await realpath(tray).catch(() => path.resolve(tray))].map(target => target.toLowerCase()))
-    for (const earlier of earlierTrays) {
+  const app = path.join(paths.state, 'app')
+  const roots = [path.join(paths.home, 'AppData/Roaming/claude-transplant'), path.join(storePackageRoaming(paths.home), 'claude-transplant'), path.join(relocatedDesktopRoot(paths.home), 'claude-transplant')]
+  const earlierInstalls = roots.flatMap(root => [path.join(root, 'tray'), path.join(root, 'app')])
+  const clearEarlierInstalls = async () => {
+    const current = new Set([path.resolve(app), await realpath(app).catch(() => path.resolve(app))].map(target => target.toLowerCase()))
+    for (const earlier of earlierInstalls) {
       const target = await realpath(earlier).catch(() => null)
       if (!target || current.has(target.toLowerCase()) || current.has(path.resolve(earlier).toLowerCase())) continue
       await rm(earlier, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
     }
   }
-  const binary = path.join(tray, 'Claude Transplant.exe')
-  const shortcut = path.join(paths.home, 'AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup/Claude Transplant.lnk')
+  const binary = path.join(app, 'Claude Transplant.exe')
+  const programs = path.join(paths.home, 'AppData/Roaming/Microsoft/Windows/Start Menu/Programs')
+  const shortcut = path.join(programs, 'Claude Transplant.lnk')
+  const trayStartup = path.join(programs, 'Startup/Claude Transplant.lnk')
   const stop = () => spawnSync(windowsSystem('System32', 'taskkill.exe'), ['/F', '/IM', 'Claude Transplant.exe'], { stdio: 'ignore', windowsHide: true })
   if (remove) {
     stop()
-    await clearEarlierTrays()
-    await rm(tray, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+    await clearEarlierInstalls()
+    await rm(app, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
     await rm(shortcut, { force: true })
-    return 'tray removed'
+    await rm(trayStartup, { force: true })
+    return 'app removed'
   }
-  const source = path.join(HERE, 'tray.cs')
+  const source = path.join(HERE, 'app.cs')
   const key = sha((await readFile(source, 'utf8')) + VERSION)
-  const built = path.join(tray, 'build.sha256')
-  const fresh = `${tray}.building`
+  const built = path.join(app, 'build.sha256')
+  const fresh = `${app}.building`
   const rebuild = (await readFile(built, 'utf8').catch(() => '')) !== key
   if (rebuild) {
     await rm(fresh, { recursive: true, force: true })
@@ -5315,30 +5319,31 @@ async function windowsTray(paths, remove, snapshot) {
     await writeFile(path.join(fresh, 'build.sha256'), key)
   }
   stop()
-  await clearEarlierTrays()
+  await clearEarlierInstalls()
+  await rm(trayStartup, { force: true })
   if (rebuild) {
-    await rm(tray, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
-    await rename(fresh, tray)
+    await rm(app, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+    await rename(fresh, app)
   }
-  const script = path.join(tray, 'transplant.js')
+  const script = path.join(app, 'transplant.js')
   await copyFile(path.join(HERE, 'transplant.js'), script)
-  await writeFile(path.join(tray, 'package.json'), jsonText({ type: 'module', version: VERSION }))
-  await writeFile(path.join(tray, 'tray.json'), jsonText({ node: process.execPath, script, nodeArgs: [`--max-old-space-size=${menubarHeapMiB()}`] }))
+  await writeFile(path.join(app, 'package.json'), jsonText({ type: 'module', version: VERSION }))
+  await writeFile(path.join(app, 'app.json'), jsonText({ node: process.execPath, script, nodeArgs: [`--max-old-space-size=${menubarHeapMiB()}`] }))
   await mkdir(path.dirname(shortcut), { recursive: true })
   const quoted = (text) => `'${text.replaceAll("'", "''")}'`
-  const shortcutResult = spawnSync(windowsPowerShell(), ['-NoProfile', '-NonInteractive', '-Command', `$link = (New-Object -ComObject WScript.Shell).CreateShortcut(${quoted(shortcut)}); $link.TargetPath = ${quoted(binary)}; $link.WorkingDirectory = ${quoted(tray)}; $link.Save()`], { encoding: 'utf8', windowsHide: true })
-  if (shortcutResult.error || shortcutResult.status !== 0) throw new Error(`could not create the Startup shortcut: ${(shortcutResult.stderr || '').trim()}`)
+  const shortcutResult = spawnSync(windowsPowerShell(), ['-NoProfile', '-NonInteractive', '-Command', `$link = (New-Object -ComObject WScript.Shell).CreateShortcut(${quoted(shortcut)}); $link.TargetPath = ${quoted(binary)}; $link.WorkingDirectory = ${quoted(app)}; $link.Save()`], { encoding: 'utf8', windowsHide: true })
+  if (shortcutResult.error || shortcutResult.status !== 0) throw new Error(`could not create the Start Menu shortcut: ${(shortcutResult.stderr || '').trim()}`)
   try {
-    spawn(binary, [], { detached: true, stdio: 'ignore', cwd: tray }).unref()
+    spawn(binary, [], { detached: true, stdio: 'ignore', cwd: app }).unref()
   } catch (error) {
     if (!['EPERM', 'EACCES'].includes(error.code)) throw error
-    throw new Error(`Windows did not allow ${binary} to start (${error.code}). The tray was built, but security software, Smart App Control or a company policy is blocking new unsigned programs. Allow that file, or use the CLI with node transplant.js instead.`)
+    throw new Error(`Windows did not allow ${binary} to start (${error.code}). The app was built, but security software, Smart App Control or a company policy is blocking new unsigned programs. Allow that file, or use the CLI with node transplant.js instead.`)
   }
-  return `tray installed | starts at sign-in | ${tray}`
+  return `app installed | open it from the Start menu as Claude Transplant | ${app}`
 }
 
 async function menubar(paths, remove, snapshot) {
-  if (process.platform === 'win32') return windowsTray(paths, remove, snapshot)
+  if (process.platform === 'win32') return windowsInstall(paths, remove, snapshot)
   const app = path.join(paths.state, 'Claude Transplant.app')
   const binary = path.join(app, 'Contents/MacOS/Claude Transplant')
   const agent = path.join(paths.home, 'Library/LaunchAgents', `${LABEL}.plist`)

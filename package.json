@@ -9,7 +9,7 @@
   "files": [
     "transplant.js",
     "menubar.swift",
-    "tray.cs"
+    "app.cs"
   ],
   "engines": {
     "node": ">=22"
