@@ -10,7 +10,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
-import { accounts, cloudClient, conversation, conversationMatch, executeMove, finishHeld, finishPending, finishWorkflow, idleTimeouts, inventory, keepLocal, layout, memoryBudget, menubarHeapMiB, move, normalize, parseProcesses, parseWindowsProcesses, pendingPresentation, quitCommand, windowsLogin, windowsUnprotect, windowsUserAgent, readReceipt, receiptSummary, restartPlan, semantic, signedIn, step, sweep, undo, verifyPlaced, windowsLockHelper, withDesktopRestart, writeNew } from './transplant.js'
+import { accounts, cloudClient, conversation, conversationMatch, executeMove, finishHeld, finishPending, finishWorkflow, idleTimeouts, inventory, keepLocal, layout, memoryBudget, menubarHeapMiB, move, normalize, parseProcesses, parseWindowsProcesses, pendingPresentation, quitCommand, windowsLogin, windowsUnprotect, windowsUserAgent, windowsHostCommand, readReceipt, receiptSummary, restartPlan, semantic, signedIn, step, sweep, undo, verifyPlaced, windowsLockHelper, withDesktopRestart, writeNew } from './transplant.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const fixtureCommand = run => (file, ...args) => {
@@ -220,30 +220,104 @@ test('a move that cannot read the running Desktop login leaves Remote Control co
 })
 
 test('the CLI moves again while Desktop holds its login, leaving the earlier move\'s Remote Control copies in place', { skip: process.platform !== 'win32' }, async () => {
-  const h = await home(), first = id(9711), second = id(9712)
-  await h.write(first, branchEntries(2, first, 621))
-  await h.write(second, branchEntries(2, second, 631))
-  await h.record('P', first, rehomeRecord({ bridgeSessionIds: ['session_first'] }))
-  await h.record('T', second, rehomeRecord({ bridgeSessionIds: ['session_second'] }))
-  const all = await accounts(h.paths), find = account => all.find(row => row.account === h.acct[account])
-  const stuck = await executeMove([find('P')], find('Z'), h.paths, { cloudRequested: true, cloudError: 'authentication unavailable', processes: [] })
-  assert.ok(stuck.receipt.cloudChecks.length > 0 && stuck.receipt.cloudChecks.every(check => check.status === 'pending'))
-  await windowsLoginFixture(h, [['.claude.ai', 'sessionKey', 'sk-fixture']])
-  const guard = await hold(h.paths.cookies)
-  try {
-    const moved = await cli(h.root, ['--from', 't@example.com', '--to', 'z@example.com', '--cloud', '--json'])
-    assert.equal(moved.code, 0, moved.stderr + moved.stdout)
-    const done = lines(moved.stdout).find(row => row.done)
-    assert.equal(done.ok, true, JSON.stringify(done))
-    assert.equal(done.moved, 1)
-    assert.ok(done.cloudLeft >= 1, JSON.stringify(done))
-    assert.equal(done.pendingCloud, 0)
-  } finally {
-    const exited = once(guard, 'exit')
-    guard.stdin.end()
-    await exited
+  for (const cloud of [true, false]) {
+    const h = await home(), first = id(9711), second = id(9712)
+    await h.write(first, branchEntries(2, first, 621))
+    await h.write(second, branchEntries(2, second, 631))
+    await h.record('P', first, rehomeRecord({ bridgeSessionIds: ['session_first'] }))
+    await h.record('T', second, rehomeRecord({ bridgeSessionIds: ['session_second'] }))
+    const all = await accounts(h.paths), find = account => all.find(row => row.account === h.acct[account])
+    const stuck = await executeMove([find('P')], find('Z'), h.paths, { cloudRequested: true, cloudError: 'authentication unavailable', processes: [] })
+    assert.ok(stuck.receipt.cloudChecks.length > 0 && stuck.receipt.cloudChecks.every(check => check.status === 'pending'))
+    await windowsLoginFixture(h, [['.claude.ai', 'sessionKey', 'sk-fixture']])
+    const guard = await hold(h.paths.cookies)
+    try {
+      const moved = await cli(h.root, ['--from', 't@example.com', '--to', 'z@example.com', ...(cloud ? ['--cloud'] : []), '--json'])
+      assert.equal(moved.code, 0, `${cloud ? 'with' : 'without'} --cloud: ${moved.stderr}${moved.stdout}`)
+      const done = lines(moved.stdout).find(row => row.done)
+      assert.equal(done.ok, true, JSON.stringify(done))
+      assert.equal(done.moved, 1)
+      if (cloud) assert.ok(done.cloudLeft >= 1, JSON.stringify(done))
+      assert.equal(done.pendingCloud ?? 0, 0)
+    } finally {
+      const exited = once(guard, 'exit')
+      guard.stdin.end()
+      await exited
+    }
+    assert.ok(JSON.parse(await readFile(stuck.file)).cloudChecks.every(check => check.status === 'cancelled' && /left in place/.test(check.leftReason)))
   }
-  assert.ok(JSON.parse(await readFile(stuck.file)).cloudChecks.every(check => check.status === 'cancelled' && /left in place/.test(check.leftReason)))
+})
+
+test('sessions lists each account\'s sessions newest first with what a chooser needs', async () => {
+  const h = await home(), older = id(9801), newer = id(9802), archived = id(9803)
+  await h.record('P', older, { title: 'Older work', cwd: '/tmp/alpha', lastActivityAt: 1000 })
+  await h.record('P', newer, { title: 'Newer work', cwd: '/tmp/beta', lastActivityAt: 3000 })
+  await h.record('T', archived, { title: 'Shelved', cwd: '/tmp/gamma', lastActivityAt: 2000, isArchived: true })
+  const listed = await cli(h.root, ['sessions', '--json'])
+  assert.equal(listed.code, 0, listed.stderr)
+  const rows = JSON.parse(listed.stdout), personal = rows.find(row => row.account === h.acct.P && row.org === h.org.P), team = rows.find(row => row.account === h.acct.T)
+  assert.equal(personal.label, 'p@example.com · Personal P')
+  assert.deepEqual(personal.sessions, [
+    { id: newer, sessionId: `local_${newer}`, title: 'Newer work', cwd: '/tmp/beta', archived: false, activeAt: 3000, open: false },
+    { id: older, sessionId: `local_${older}`, title: 'Older work', cwd: '/tmp/alpha', archived: false, activeAt: 1000, open: false }
+  ])
+  assert.deepEqual(team.sessions.map(row => [row.title, row.archived]), [['Shelved', true]])
+  assert.deepEqual(rows.find(row => row.account === h.acct.Z).sessions, [])
+  assert.match((await cli(h.root, ['sessions'])).stdout, /Newer work/)
+  const refused = await cli(h.root, ['sessions', '--cloud'])
+  assert.notEqual(refused.code, 0)
+  assert.match(refused.stderr, /sessions accepts only --json/)
+})
+
+test('--session moves only the chosen sessions and leaves the rest of the account in place', async () => {
+  const h = await home(), stay = id(9811), go = id(9812), also = id(9813)
+  for (const [sid, seed] of [[stay, 641], [go, 651], [also, 661]]) {
+    await h.write(sid, branchEntries(2, sid, seed))
+    await h.record('P', sid, rehomeRecord({ title: `Work ${sid.slice(-2)}` }))
+  }
+  const names = async account => (await readdir(h.dir(account))).filter(name => name.startsWith('local_')).sort()
+  const unknown = await cli(h.root, ['--from', 'p@example.com', '--to', 'z@example.com', '--session', id(9899), '--json'])
+  assert.notEqual(unknown.code, 0)
+  assert.match(unknown.stderr + unknown.stdout, /matches no session/)
+  assert.equal((await names('P')).length, 3)
+  const alone = await cli(h.root, ['--session', go])
+  assert.notEqual(alone.code, 0)
+  assert.match(alone.stderr, /--session needs --from and --to/)
+  const moved = await cli(h.root, ['--from', 'p@example.com', '--to', 'z@example.com', '--session', go, '--session', `local_${also}`, '--json'])
+  assert.equal(moved.code, 0, moved.stderr + moved.stdout)
+  const done = lines(moved.stdout).find(row => row.done)
+  assert.equal(done.ok, true, JSON.stringify(done))
+  assert.equal(done.moved, 2)
+  assert.deepEqual(await names('P'), [`local_${stay}.json`])
+  assert.deepEqual(await names('Z'), [`local_${also}.json`, `local_${go}.json`].sort())
+  const undone = await cli(h.root, ['undo', '--json'])
+  assert.equal(undone.code, 0, undone.stderr + undone.stdout)
+  assert.equal((await names('P')).length, 3)
+  assert.deepEqual(await names('Z'), [])
+})
+
+test('history lists past moves newest first with where they went and what is still open', async () => {
+  const h = await home(), first = id(9821), second = id(9822)
+  await h.write(first, branchEntries(2, first, 671))
+  await h.write(second, branchEntries(2, second, 681))
+  await h.record('P', first, rehomeRecord())
+  await h.record('T', second, rehomeRecord())
+  assert.deepEqual(JSON.parse((await cli(h.root, ['history', '--json'])).stdout), [])
+  for (const from of ['p@example.com', 't@example.com']) {
+    const moved = await cli(h.root, ['--from', from, '--to', 'z@example.com', '--json'])
+    assert.equal(moved.code, 0, moved.stderr + moved.stdout)
+  }
+  const listed = await cli(h.root, ['history', '--json'])
+  assert.equal(listed.code, 0, listed.stderr)
+  const rows = JSON.parse(listed.stdout)
+  assert.equal(rows.length, 2)
+  assert.ok(rows[0].startedAt >= rows[1].startedAt)
+  assert.deepEqual(rows.map(row => [row.from, row.to, row.moved, row.latest, row.open]), [
+    [['t@example.com · Team T'], 'z@example.com · Personal', 1, true, false],
+    [['p@example.com · Personal P'], 'z@example.com · Personal', 1, false, false]
+  ])
+  assert.ok(rows.every(row => typeof row.receipt === 'string' && row.receipt.endsWith('.json')))
+  assert.match((await cli(h.root, ['history'])).stdout, /t@example\.com · Team T/)
 })
 
 test('Finish that meets a locked Desktop login leaves that source\'s Remote Control copies in place', async () => {
@@ -11867,9 +11941,12 @@ test('synthetic menubar installation reports the package version without invokin
   }
 })
 
-test('Windows tray installation builds once, starts at sign-in and removes cleanly', { skip: process.platform !== 'win32' }, async () => {
+test('Windows app installation builds once, adds a Start Menu shortcut, drops the tray start-up entry and removes cleanly', { skip: process.platform !== 'win32' }, async () => {
   const h = await home(), log = path.join(h.root, 'native-calls.jsonl')
-  const startup = path.join(h.root, 'AppData', 'Roaming', 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', 'Claude Transplant.lnk')
+  const programs = path.join(h.root, 'AppData', 'Roaming', 'Microsoft', 'Windows', 'Start Menu', 'Programs')
+  const startup = path.join(programs, 'Claude Transplant.lnk'), trayStartup = path.join(programs, 'Startup', 'Claude Transplant.lnk')
+  await mkdir(path.dirname(trayStartup), { recursive: true })
+  await writeFile(trayStartup, 'older tray shortcut')
   const setup = `
     import { appendFileSync, writeFileSync, mkdirSync } from 'node:fs'
     import nodePath from 'node:path'
@@ -11896,14 +11973,15 @@ test('Windows tray installation builds once, starts at sign-in and removes clean
       return syntheticAsync(file, args, ...rest)
     }
   `
-  const tray = path.join(h.paths.state, 'tray')
+  const tray = path.join(h.paths.state, 'app')
   for (let attempt = 0; attempt < 2; attempt++) {
     const result = await cli(h.root, ['menubar'], setup)
     assert.equal(result.code, 0, result.stderr)
-    assert.match(result.stdout, /tray installed/)
+    assert.match(result.stdout, /app installed/)
+    assert.equal(await stat(trayStartup).catch(() => null), null)
     const { stdout } = await promisify(execFile)(process.execPath, [path.join(tray, 'transplant.js'), '--version'], { env: { ...process.env, HOME: h.root, USERPROFILE: h.root } })
     assert.equal(stdout.trim(), JSON.parse(await readFile(path.join(here, 'package.json'))).version)
-    const config = JSON.parse(await readFile(path.join(tray, 'tray.json')))
+    const config = JSON.parse(await readFile(path.join(tray, 'app.json')))
     assert.deepEqual(config, { node: process.execPath, script: path.join(tray, 'transplant.js'), nodeArgs: [`--max-old-space-size=${menubarHeapMiB()}`] })
   }
   const calls = lines(await readFile(log, 'utf8'))
@@ -11921,7 +11999,7 @@ test('Windows tray installation builds once, starts at sign-in and removes clean
   assert.equal(await stat(`${tray}.building`).catch(() => null), null)
   const removed = await exiting(() => cli(h.root, ['menubar', '--remove'], setup))
   assert.equal(removed.code, 0, removed.stderr)
-  assert.match(removed.stdout, /tray removed/)
+  assert.match(removed.stdout, /app removed/)
   assert.equal(await stat(tray).catch(() => null), null)
   assert.equal(await stat(startup).catch(() => null), null)
   assert.equal(lines(await readFile(log, 'utf8')).at(-1).name, 'taskkill')
@@ -11930,7 +12008,7 @@ test('Windows tray installation builds once, starts at sign-in and removes clean
   assert.match(snapshot.stderr + snapshot.stdout, /snapshot.*macOS/)
 })
 
-test('with the Store build the tray lives beside Desktop data and a roaming tray from an older install is cleared', { skip: process.platform !== 'win32' }, async () => {
+test('with the Store build the app lives beside Desktop data and a tray from an older install is cleared', { skip: process.platform !== 'win32' }, async () => {
   const h = await home()
   const packaged = path.join(h.root, 'AppData', 'Local', 'Packages', 'Claude_pzs8sxrjxfjjc', 'LocalCache', 'Roaming')
   await mkdir(packaged, { recursive: true })
@@ -11953,7 +12031,7 @@ test('with the Store build the tray lives beside Desktop data and a roaming tray
   `
   const installed = await cli(h.root, ['menubar'], setup)
   assert.equal(installed.code, 0, installed.stderr)
-  const tray = path.join(packaged, 'claude-transplant', 'tray')
+  const tray = path.join(packaged, 'claude-transplant', 'app')
   assert.equal(await readFile(path.join(tray, 'Claude Transplant.exe'), 'utf8'), 'synthetic tray')
   assert.ok((await readFile(shortcuts, 'utf8')).includes(path.join(tray, 'Claude Transplant.exe')))
   assert.equal(await stat(path.join(legacy, 'tray')).catch(() => null), null)
@@ -11975,7 +12053,7 @@ test('with the Store build the tray lives beside Desktop data and a roaming tray
   await mkdir(path.join(relocated, 'claude_pzs8sxrjxfjjc', 'claude-code-sessions'), { recursive: true })
   const moved = await cli(h.root, ['menubar'], setup)
   assert.equal(moved.code, 0, moved.stderr)
-  const relocatedTray = path.join(relocated, 'claude-transplant', 'tray')
+  const relocatedTray = path.join(relocated, 'claude-transplant', 'app')
   assert.equal(await readFile(path.join(relocatedTray, 'Claude Transplant.exe'), 'utf8'), 'synthetic tray')
   assert.ok((await readFile(shortcuts, 'utf8')).trim().split('\n').at(-1).includes(path.join(relocatedTray, 'Claude Transplant.exe')))
   assert.equal(await stat(tray).catch(() => null), null)
@@ -11984,10 +12062,61 @@ test('with the Store build the tray lives beside Desktop data and a roaming tray
   assert.equal(await stat(relocatedTray).catch(() => null), null)
 })
 
-test('the Windows tray compiles and describes accounts, sessions and waiting work', { skip: process.platform !== 'win32' }, async () => {
+test('an app that Windows refuses to start, or menubar --hosted, runs inside Windows PowerShell from the same shortcut', { skip: process.platform !== 'win32' }, async () => {
+  for (const mode of ['refused', 'hosted']) {
+    const h = await home(), log = path.join(h.root, 'native-calls.jsonl')
+    const setup = `
+      import { appendFileSync, writeFileSync } from 'node:fs'
+      const record = (name, detail) => appendFileSync(${JSON.stringify(log)}, JSON.stringify({ name, detail }) + '\\n')
+      const syntheticSpawn = childProcess.spawnSync, syntheticAsync = childProcess.spawn
+      childProcess.spawnSync = (file, args, ...rest) => {
+        if (/csc\\.exe$/i.test(file)) { writeFileSync(args.find(arg => arg.startsWith('-out:')).slice(5), 'synthetic app'); return { status: 0, stdout: '', stderr: '' } }
+        if (/taskkill\\.exe$/i.test(file)) return { status: 0, stdout: '', stderr: '' }
+        if (/powershell\\.exe$/i.test(file) && /WScript\\.Shell/.test(args.at(-1))) { record('shortcut', args.at(-1)); return { status: 0, stdout: '', stderr: '' } }
+        if (/powershell\\.exe$/i.test(file) && /^Start-Process /.test(args.at(-1))) { record('opened', args.at(-1)); return { status: 0, stdout: '', stderr: '' } }
+        return syntheticSpawn(file, args, ...rest)
+      }
+      childProcess.spawn = (file, args, ...rest) => {
+        if (/Claude Transplant\\.exe$/i.test(file)) { record('program', file); throw Object.assign(new Error('spawn EPERM'), { code: 'EPERM', syscall: 'spawn' }) }
+        return syntheticAsync(file, args, ...rest)
+      }
+    `
+    const result = await cli(h.root, mode === 'hosted' ? ['menubar', '--hosted'] : ['menubar'], setup)
+    assert.equal(result.code, 0, result.stderr)
+    assert.match(result.stdout, /app installed/)
+    assert.match(result.stdout, /inside Windows PowerShell/)
+    assert.equal(/did not allow/.test(result.stdout), mode === 'refused')
+    const app = path.join(h.paths.state, 'app'), calls = lines(await readFile(log, 'utf8'))
+    assert.deepEqual(calls.map(call => call.name), mode === 'hosted' ? ['shortcut', 'opened'] : ['shortcut', 'program', 'shortcut', 'opened'])
+    assert.equal(await readFile(path.join(app, 'app.cs'), 'utf8'), await readFile(path.join(here, 'app.cs'), 'utf8'))
+    const shortcut = calls.filter(call => call.name === 'shortcut').at(-1).detail
+    assert.ok(shortcut.includes(path.join(app, 'app.cs')) && shortcut.includes(path.join(app, 'app.json')) && shortcut.includes('--config'), shortcut)
+    assert.match(shortcut, /powershell\.exe/i)
+    assert.match(shortcut, /-NoProfile -WindowStyle Hidden -Command "/)
+    assert.equal(shortcut.split('"').length, 3, shortcut)
+    assert.ok(calls.at(-1).detail.includes(path.join(h.root, 'AppData', 'Roaming', 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Claude Transplant.lnk')))
+  }
+  const refused = await cli((await home()).root, ['--hosted'])
+  assert.notEqual(refused.code, 0)
+  assert.match(refused.stderr, /--hosted requires menubar/)
+})
+
+test('the app hosted by Windows PowerShell runs the same code as the built program', { skip: process.platform !== 'win32' }, async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'transplant-hosted-')), sample = path.join(dir, "it's accounts.json"), config = path.join(dir, 'app.json')
+  await writeFile(sample, JSON.stringify([{ account: 'a', org: 'o', label: 'p@example.com · Personal', sessions: 37, active: true, signedIn: true }]))
+  await writeFile(config, JSON.stringify({ node: process.execPath, script: path.join(here, 'transplant.js'), nodeArgs: [] }))
+  const shell = path.win32.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+  for (const args of [['--describe', sample], ['--config', config, '--describe', sample]]) {
+    const hosted = spawnSync(shell, ['-NoProfile', '-NonInteractive', '-Command', windowsHostCommand(path.join(here, 'app.cs'), args)], { encoding: 'utf8' })
+    assert.equal(hosted.status, 0, hosted.stderr)
+    assert.equal(hosted.stdout.trim(), 'p@example.com · Personal · 37 sessions · signed in')
+  }
+})
+
+test('the Windows app compiles and describes accounts, sessions and waiting work', { skip: process.platform !== 'win32' }, async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'transplant-tray-')), exe = path.join(dir, 'tray.exe'), sample = path.join(dir, 'accounts.json')
   const build = spawnSync(path.win32.join(process.env.SystemRoot, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'),
-    ['-nologo', '-target:winexe', `-out:${exe}`, '-r:System.Web.Extensions.dll', '-r:System.Windows.Forms.dll', '-r:System.Drawing.dll', path.join(here, 'tray.cs')], { encoding: 'utf8' })
+    ['-nologo', '-target:winexe', `-out:${exe}`, '-r:System.Web.Extensions.dll', '-r:System.Windows.Forms.dll', '-r:System.Drawing.dll', path.join(here, 'app.cs')], { encoding: 'utf8' })
   assert.equal(build.status, 0, build.stdout + build.stderr)
   await writeFile(sample, JSON.stringify([{ account: 'a', org: 'o', label: 'p@example.com · Personal', sessions: 37, active: true, signedIn: true },
     { account: 'b', org: 'q', label: 't@example.com · Team', sessions: 1, pending: 'local', pendingAction: 'restart' }, { account: 'c', org: 'r', label: 'u@example.com', pending: 'undo', pendingAction: 'sign-in' }]))
@@ -11999,10 +12128,10 @@ test('the Windows tray compiles and describes accounts, sessions and waiting wor
   assert.equal(spawnSync(exe, ['--describe', sample], { encoding: 'utf8' }).stdout, 'No Claude Desktop accounts found')
 })
 
-test('the Windows tray move window starts from the signed-in account toward the most recent other one', { skip: process.platform !== 'win32' }, async () => {
+test('the Windows app move defaults start from the signed-in account toward the most recent other one', { skip: process.platform !== 'win32' }, async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'transplant-tray-')), exe = path.join(dir, 'tray.exe'), sample = path.join(dir, 'accounts.json')
   const build = spawnSync(path.win32.join(process.env.SystemRoot, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'),
-    ['-nologo', '-target:winexe', `-out:${exe}`, '-r:System.Web.Extensions.dll', '-r:System.Windows.Forms.dll', '-r:System.Drawing.dll', path.join(here, 'tray.cs')], { encoding: 'utf8' })
+    ['-nologo', '-target:winexe', `-out:${exe}`, '-r:System.Web.Extensions.dll', '-r:System.Windows.Forms.dll', '-r:System.Drawing.dll', path.join(here, 'app.cs')], { encoding: 'utf8' })
   assert.equal(build.status, 0, build.stdout + build.stderr)
   const now = Date.now()
   const plan = async (rows) => {
@@ -12020,10 +12149,45 @@ test('the Windows tray move window starts from the signed-in account toward the 
   assert.deepEqual(await plan([{ ...company, active: false }, personal]), ['to: none', 'Choose the account to move sessions to', 'button: Move'])
 })
 
-test('the Windows tray progress window follows move events to a finished summary', { skip: process.platform !== 'win32' }, async () => {
+test('the Windows app shows sessions, filters them, lists history and builds the move it will run', { skip: process.platform !== 'win32' }, async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'transplant-app-')), exe = path.join(dir, 'app.exe'), sample = path.join(dir, 'sample.json')
+  const build = spawnSync(path.win32.join(process.env.SystemRoot, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'),
+    ['-nologo', '-target:winexe', `-out:${exe}`, '-r:System.Web.Extensions.dll', '-r:System.Windows.Forms.dll', '-r:System.Drawing.dll', path.join(here, 'app.cs')], { encoding: 'utf8' })
+  assert.equal(build.status, 0, build.stdout + build.stderr)
+  const show = async (mode, data, ...rest) => {
+    await writeFile(sample, JSON.stringify(data))
+    const result = spawnSync(exe, [mode, sample, ...rest], { encoding: 'utf8' })
+    assert.equal(result.status, 0, result.stderr)
+    return result.stdout.split('\n')
+  }
+  const now = 1800000000000, minute = 60000, hour = 60 * minute, day = 24 * hour
+  const sessions = [{ account: 'a', org: 'o', label: 'p@example.com · Personal', sessions: [
+    { id: 'id-1', sessionId: 'local_id-1', title: 'Fix the login page', cwd: 'C:\\work\\web-shop', archived: false, activeAt: now - 30000, open: true },
+    { id: 'id-2', sessionId: 'local_id-2', title: '', cwd: '/home/me/notes', archived: true, activeAt: now - 5 * minute, open: false },
+    { id: null, sessionId: 'local_id-3', title: 'Quarterly report', cwd: 'D:\\docs\\', archived: true, activeAt: now - 3 * hour, open: true },
+    { id: 'id-4', sessionId: 'local_id-4', title: 'Login tests', cwd: '', archived: false, activeAt: now - 9 * day, open: false }] }]
+  assert.deepEqual(await show('--sessions-view', sessions, String(now), '0', ''), [
+    'id-1 | Fix the login page | web-shop | just now | Open now',
+    'id-2 | Untitled | notes | 5m ago | Archived',
+    'local_id-3 | Quarterly report | docs | 3h ago | Open now, archived',
+    'id-4 | Login tests |  | 9d ago | '])
+  assert.deepEqual((await show('--sessions-view', sessions, String(now), '0', 'LOGIN')).map(line => line.split(' | ')[0]), ['id-1', 'id-4'])
+  assert.deepEqual((await show('--sessions-view', sessions, String(now), '0', 'docs')).map(line => line.split(' | ')[0]), ['local_id-3'])
+  assert.deepEqual(await show('--sessions-view', sessions, String(now), '0', 'nothing matches'), [''])
+  assert.deepEqual(await show('--history-view', [
+    { receipt: 'C:\\state\\b.json', startedAt: new Date(now - 2 * hour).toISOString(), from: ['t@example.com · Team'], to: 'p@example.com · Personal', moved: 12, held: 2, failed: 0, pendingCloud: 0, open: true, latest: true },
+    { receipt: 'C:\\state\\a.json', startedAt: new Date(now - 3 * day).toISOString(), from: ['a@example.com · One', 'b@example.com · Two'], to: 't@example.com · Team', moved: 1, held: 0, failed: 0, pendingCloud: 0, open: false, latest: false }
+  ], String(now)), [
+    '2h ago | t@example.com · Team | p@example.com · Personal | 12 sessions | Unfinished, 2 waiting',
+    '3d ago | a@example.com · One, b@example.com · Two | t@example.com · Team | 1 session | Done'])
+  assert.deepEqual(await show('--move-args', { from: 'a o', to: 'b q', total: 3, sessions: ['id-1', 'local_id-3'] }), ['--from', 'a o', '--to', 'b q', '--session', 'id-1', '--session', 'local_id-3', '--cloud', '--json'])
+  assert.deepEqual(await show('--move-args', { from: 'a o', to: 'b q', total: 2, sessions: ['id-1', 'id-2'] }), ['--from', 'a o', '--to', 'b q', '--cloud', '--json'])
+})
+
+test('the Windows app progress follows move events to a finished summary', { skip: process.platform !== 'win32' }, async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'transplant-tray-')), exe = path.join(dir, 'tray.exe'), events = path.join(dir, 'events.jsonl')
   const build = spawnSync(path.win32.join(process.env.SystemRoot, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'),
-    ['-nologo', '-target:winexe', `-out:${exe}`, '-r:System.Web.Extensions.dll', '-r:System.Windows.Forms.dll', '-r:System.Drawing.dll', path.join(here, 'tray.cs')], { encoding: 'utf8' })
+    ['-nologo', '-target:winexe', `-out:${exe}`, '-r:System.Web.Extensions.dll', '-r:System.Windows.Forms.dll', '-r:System.Drawing.dll', path.join(here, 'app.cs')], { encoding: 'utf8' })
   assert.equal(build.status, 0, build.stdout + build.stderr)
   const live = (stage, completed, total) => ({ stage, text: `${completed}/${total}`, live: true, completed, total })
   const left = (remainingCount) => ({ stage: 'sessions', text: 'Remaining sessions', live: true, sessionTotal: 4, remainingCount })

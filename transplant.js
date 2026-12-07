@@ -54,11 +54,15 @@ const HELP = `claude-transplant   move Claude Code history between accounts
   claude-transplant finish      recover interrupted transfers, finish held records or active-source cloud work
   claude-transplant keep-local  cancel held work and cloud checks, keep completed moves
   claude-transplant accounts    list accounts
+  claude-transplant sessions    list each account's sessions
+  claude-transplant history     list past moves, newest first
   claude-transplant restart     plan an explicit Desktop restart
   claude-transplant sweep       verify placed metadata and retry the active pending source
-  claude-transplant menubar     install the menubar app, --snapshot <png>, --remove uninstalls
+  claude-transplant menubar     install the menubar app, --snapshot <png>, --remove uninstalls,
+                                --hosted runs the Windows app inside PowerShell
 
   --from <match> --to <match>   skip the picker, match on email, org name, or uuid prefix
+  --session <id>                with --from and --to, move only these sessions, repeatable
   --cloud                       reconcile active source, queue remaining local work and known source mirrors
   --move-only                   move eligible records without restarting Desktop
   --restart-approved <token>    execute the exact restart plan previously displayed
@@ -5273,34 +5277,45 @@ const compileMenubar = (source, binary) => {
   if (build.status !== 0) throw new Error(`swiftc failed\n${build.stderr.trim()}`)
 }
 
+const powerShellText = (text) => `'${text.replaceAll("'", "''")}'`
+export const windowsHostCommand = (source, args = []) => [
+  `$types = Add-Type -TypeDefinition ([IO.File]::ReadAllText(${powerShellText(source)})) -ReferencedAssemblies System.Windows.Forms, System.Drawing, System.Web.Extensions -PassThru -WarningAction SilentlyContinue`,
+  `$main = ($types | Where-Object { $_.Name -eq 'Program' }).GetMethod('Main', [Reflection.BindingFlags]'NonPublic,Static')`,
+  `exit $main.Invoke($null, (, [string[]]@(${args.map(powerShellText).join(', ')})))`
+].join('; ')
+
 const windowsSystem = (...parts) => path.win32.join(process.env.SystemRoot ?? 'C:\\Windows', ...parts)
 
-async function windowsTray(paths, remove, snapshot) {
+async function windowsInstall(paths, remove, snapshot, hosted) {
   if (snapshot) throw new Error('menubar --snapshot renders the macOS panel only')
-  const tray = path.join(paths.state, 'tray')
-  const earlierTrays = [path.join(paths.home, 'AppData/Roaming/claude-transplant/tray'), path.join(storePackageRoaming(paths.home), 'claude-transplant/tray'), path.join(relocatedDesktopRoot(paths.home), 'claude-transplant/tray')]
-  const clearEarlierTrays = async () => {
-    const current = new Set([path.resolve(tray), await realpath(tray).catch(() => path.resolve(tray))].map(target => target.toLowerCase()))
-    for (const earlier of earlierTrays) {
+  const app = path.join(paths.state, 'app')
+  const roots = [path.join(paths.home, 'AppData/Roaming/claude-transplant'), path.join(storePackageRoaming(paths.home), 'claude-transplant'), path.join(relocatedDesktopRoot(paths.home), 'claude-transplant')]
+  const earlierInstalls = roots.flatMap(root => [path.join(root, 'tray'), path.join(root, 'app')])
+  const clearEarlierInstalls = async () => {
+    const current = new Set([path.resolve(app), await realpath(app).catch(() => path.resolve(app))].map(target => target.toLowerCase()))
+    for (const earlier of earlierInstalls) {
       const target = await realpath(earlier).catch(() => null)
       if (!target || current.has(target.toLowerCase()) || current.has(path.resolve(earlier).toLowerCase())) continue
       await rm(earlier, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
     }
   }
-  const binary = path.join(tray, 'Claude Transplant.exe')
-  const shortcut = path.join(paths.home, 'AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup/Claude Transplant.lnk')
+  const binary = path.join(app, 'Claude Transplant.exe')
+  const programs = path.join(paths.home, 'AppData/Roaming/Microsoft/Windows/Start Menu/Programs')
+  const shortcut = path.join(programs, 'Claude Transplant.lnk')
+  const trayStartup = path.join(programs, 'Startup/Claude Transplant.lnk')
   const stop = () => spawnSync(windowsSystem('System32', 'taskkill.exe'), ['/F', '/IM', 'Claude Transplant.exe'], { stdio: 'ignore', windowsHide: true })
   if (remove) {
     stop()
-    await clearEarlierTrays()
-    await rm(tray, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+    await clearEarlierInstalls()
+    await rm(app, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
     await rm(shortcut, { force: true })
-    return 'tray removed'
+    await rm(trayStartup, { force: true })
+    return 'app removed'
   }
-  const source = path.join(HERE, 'tray.cs')
+  const source = path.join(HERE, 'app.cs')
   const key = sha((await readFile(source, 'utf8')) + VERSION)
-  const built = path.join(tray, 'build.sha256')
-  const fresh = `${tray}.building`
+  const built = path.join(app, 'build.sha256')
+  const fresh = `${app}.building`
   const rebuild = (await readFile(built, 'utf8').catch(() => '')) !== key
   if (rebuild) {
     await rm(fresh, { recursive: true, force: true })
@@ -5312,25 +5327,43 @@ async function windowsTray(paths, remove, snapshot) {
     await writeFile(path.join(fresh, 'build.sha256'), key)
   }
   stop()
-  await clearEarlierTrays()
+  await clearEarlierInstalls()
+  await rm(trayStartup, { force: true })
   if (rebuild) {
-    await rm(tray, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
-    await rename(fresh, tray)
+    await rm(app, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+    await rename(fresh, app)
   }
-  const script = path.join(tray, 'transplant.js')
+  const script = path.join(app, 'transplant.js')
   await copyFile(path.join(HERE, 'transplant.js'), script)
-  await writeFile(path.join(tray, 'package.json'), jsonText({ type: 'module', version: VERSION }))
-  await writeFile(path.join(tray, 'tray.json'), jsonText({ node: process.execPath, script, nodeArgs: [`--max-old-space-size=${menubarHeapMiB()}`] }))
+  await copyFile(source, path.join(app, 'app.cs'))
+  await writeFile(path.join(app, 'package.json'), jsonText({ type: 'module', version: VERSION }))
+  await writeFile(path.join(app, 'app.json'), jsonText({ node: process.execPath, script, nodeArgs: [`--max-old-space-size=${menubarHeapMiB()}`] }))
   await mkdir(path.dirname(shortcut), { recursive: true })
-  const quoted = (text) => `'${text.replaceAll("'", "''")}'`
-  const shortcutResult = spawnSync(windowsPowerShell(), ['-NoProfile', '-NonInteractive', '-Command', `$link = (New-Object -ComObject WScript.Shell).CreateShortcut(${quoted(shortcut)}); $link.TargetPath = ${quoted(binary)}; $link.WorkingDirectory = ${quoted(tray)}; $link.Save()`], { encoding: 'utf8', windowsHide: true })
-  if (shortcutResult.error || shortcutResult.status !== 0) throw new Error(`could not create the Startup shortcut: ${(shortcutResult.stderr || '').trim()}`)
-  spawn(binary, [], { detached: true, stdio: 'ignore', cwd: tray }).unref()
-  return `tray installed | starts at sign-in | ${tray}`
+  const hostArguments = ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', windowsHostCommand(path.join(app, 'app.cs'), ['--config', path.join(app, 'app.json')])]
+  const link = (target, argumentText) => {
+    const made = spawnSync(windowsPowerShell(), ['-NoProfile', '-NonInteractive', '-Command', `$link = (New-Object -ComObject WScript.Shell).CreateShortcut(${powerShellText(shortcut)}); $link.TargetPath = ${powerShellText(target)}; $link.Arguments = ${powerShellText(argumentText)}; $link.WorkingDirectory = ${powerShellText(app)}; $link.IconLocation = ${powerShellText(binary + ',0')}; $link.Save()`], { encoding: 'utf8', windowsHide: true })
+    if (made.error || made.status !== 0) throw new Error(`could not create the Start Menu shortcut: ${(made.stderr || '').trim()}`)
+  }
+  const host = (reason) => {
+    link(windowsPowerShell(), hostArguments.map((argument, index) => index === hostArguments.length - 1 ? `"${argument}"` : argument).join(' '))
+    const opened = spawnSync(windowsPowerShell(), ['-NoProfile', '-NonInteractive', '-Command', `Start-Process -FilePath ${powerShellText(shortcut)}`], { encoding: 'utf8', windowsHide: true })
+    if (opened.error || opened.status !== 0) throw new Error(`the app is installed, but Windows could not open it from ${shortcut}: ${(opened.stderr || opened.error?.message || '').trim()}`)
+    return `app installed | ${reason} it runs inside Windows PowerShell | open it from the Start menu as Claude Transplant | ${app}`
+  }
+  if (hosted) return host('as asked,')
+  link(binary, '')
+  try {
+    spawn(binary, [], { detached: true, stdio: 'ignore', cwd: app }).unref()
+  } catch (error) {
+    if (!['EPERM', 'EACCES'].includes(error.code)) throw error
+    return host(`Windows did not allow ${binary} to start (${error.code}), so`)
+  }
+  return `app installed | open it from the Start menu as Claude Transplant | ${app}`
 }
 
-async function menubar(paths, remove, snapshot) {
-  if (process.platform === 'win32') return windowsTray(paths, remove, snapshot)
+async function menubar(paths, remove, snapshot, hosted) {
+  if (process.platform === 'win32') return windowsInstall(paths, remove, snapshot, hosted)
+  if (hosted) throw new Error('menubar --hosted applies to Windows only')
   const app = path.join(paths.state, 'Claude Transplant.app')
   const binary = path.join(app, 'Contents/MacOS/Claude Transplant')
   const agent = path.join(paths.home, 'Library/LaunchAgents', `${LABEL}.plist`)
@@ -5399,12 +5432,13 @@ async function menubar(paths, remove, snapshot) {
 }
 
 function parse(argv) {
-  const args = { from: [], to: null, cmd: null, dry: false, cloud: false, json: false, help: false, version: false, remove: false, snapshot: null, restartApproved: null, moveOnly: false, leaveChecks: [] }
+  const args = { from: [], sessions: [], to: null, cmd: null, dry: false, cloud: false, json: false, help: false, version: false, remove: false, hosted: false, snapshot: null, restartApproved: null, moveOnly: false, leaveChecks: [] }
   const value = (i) => { if (argv[i] === undefined || argv[i].startsWith('-')) throw new Error(`${argv[i - 1]} needs a value`); return argv[i] }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     if (a === '--from') args.from.push(value(++i))
     else if (a === '--to') args.to = value(++i)
+    else if (a === '--session') args.sessions.push(value(++i))
     else if (a === '--dry-run') args.dry = true
     else if (a === '--cloud') args.cloud = true
     else if (a === '--move-only') args.moveOnly = true
@@ -5412,6 +5446,7 @@ function parse(argv) {
     else if (a === '--leave-check') args.leaveChecks.push(value(++i))
     else if (a === '--json') args.json = true
     else if (a === '--remove') args.remove = true
+    else if (a === '--hosted') args.hosted = true
     else if (a === '--snapshot') args.snapshot = value(++i)
     else if (a === '--version' || a === '-v') args.version = true
     else if (a === '--help' || a === '-h') args.help = true
@@ -5419,9 +5454,10 @@ function parse(argv) {
     else throw new Error(`unknown argument ${a}`)
   }
   if ((args.from.length > 0) !== Boolean(args.to)) throw new Error('--from and --to go together')
+  if (args.sessions.length && (!args.to || args.cmd)) throw new Error('--session needs --from and --to')
   if ((args.help || args.version) && argv.length > 1) throw new Error(`${args.help ? '--help' : '--version'} goes alone`)
   const incompatible = args.from.length || args.to || args.dry || args.cloud || args.remove || args.snapshot
-  if (['accounts', 'keep-local', 'sweep'].includes(args.cmd) && (incompatible || args.restartApproved || args.moveOnly)) throw new Error(`${args.cmd} accepts only --json`)
+  if (['accounts', 'sessions', 'history', 'keep-local', 'sweep'].includes(args.cmd) && (incompatible || args.restartApproved || args.moveOnly)) throw new Error(`${args.cmd} accepts only --json`)
   if (['finish', 'undo'].includes(args.cmd) && (incompatible || args.cmd === 'undo' && args.moveOnly)) throw new Error(`${args.cmd} accepts only --json and --restart-approved`)
   if (args.restartApproved != null && !/^[a-f0-9]{64}$/.test(args.restartApproved)) throw new Error('restart approval token must be the one displayed by the engine')
   if (args.moveOnly && (args.restartApproved || args.dry || (args.cmd && args.cmd !== 'finish'))) throw new Error('--move-only applies only to a move or held continuation')
@@ -5429,6 +5465,7 @@ function parse(argv) {
   if (args.cmd === 'restart' && incompatible) throw new Error('restart accepts only --json and --restart-approved')
   if (args.cmd === 'menubar' && (args.from.length || args.to || args.dry || args.cloud || args.json || (args.remove && args.snapshot))) throw new Error('menubar accepts only --remove or --snapshot <png>')
   if (args.cmd !== 'menubar' && (args.remove || args.snapshot)) throw new Error('--remove and --snapshot require menubar')
+  if (args.hosted && (args.cmd !== 'menubar' || args.remove || args.snapshot)) throw new Error('--hosted requires menubar and installs the app')
   if (args.leaveChecks.length && (args.cmd !== 'keep-local' || args.leaveChecks.some(token => !/^[a-f0-9]{64}$/.test(token)))) throw new Error('--leave-check requires a current source-check token and keep-local')
   return args
 }
@@ -5497,7 +5534,7 @@ async function main(argv) {
     if (!file) return
     out.write(`\n  receipt     ${file}\n  undo        npx claude-transplant undo\n${note ? `  then        ${note}\n` : ''}`)
   }
-  if (args.cmd === 'menubar') return out.write(`${await locked(paths, () => menubar(paths, args.remove, args.snapshot))}\n`)
+  if (args.cmd === 'menubar') return out.write(`${await locked(paths, () => menubar(paths, args.remove, args.snapshot, args.hosted))}\n`)
   if (args.cmd === 'sweep') {
     const result = await sweep(paths, { report: args.json ? reporter(true) : undefined })
     const failed = result.result?.failed ?? result.result?.receipt?.failed ?? result.verification?.failed ?? []
@@ -5699,12 +5736,41 @@ async function main(argv) {
     const width = Math.max(...all.map((a) => a.label.length))
     return out.write(`${all.map((a) => `  ${a.label.padEnd(width)}  ${a.stats}`).join('\n')}\n`)
   }
+  if (args.cmd === 'sessions') {
+    const running = workers(processTable(paths.claudeApp))
+    const rows = all.map(account => ({ account: account.account, org: account.org, label: account.label, active: account.active, signedIn: account.signedIn,
+      sessions: [...account.sessions].sort((a, b) => b.activeAt - a.activeAt).map(session => ({ id: session.id, sessionId: session.record.sessionId ?? null, title: session.title, cwd: session.cwd,
+        archived: session.archived, activeAt: session.activeAt, open: ownsWorker(running, session.id, session.record.sessionId) })) }))
+    if (args.json) return emit(rows)
+    return out.write(`${rows.flatMap(row => [row.label, ...row.sessions.map(session => `  ${session.id ?? session.sessionId}  ${ago(session.activeAt)}  ${session.title || 'Untitled'}${session.open ? '  open' : ''}${session.archived ? '  archived' : ''}`)]).join('\n')}\n`)
+  }
+  if (args.cmd === 'history') {
+    const names = (await receipts(paths)).reverse(), latest = (await latestReceipt(paths))?.file ?? null
+    const rows = []
+    for (const name of names) {
+      const file = path.join(paths.state, name), receipt = await readJson(file).catch(() => null)
+      if (!receipt) continue
+      rows.push({ receipt: file, startedAt: receipt.startedAt ?? null, from: (receipt.fromAccounts ?? []).map(source => source.label), to: receipt.to ?? null, moved: receipt.sessions?.length ?? 0,
+        held: heldCount(receipt.held ?? []), failed: (receipt.failed ?? []).filter(row => !row.cloudAccount).length, pendingCloud: openCloudChecks(receipt).length,
+        open: Boolean(receipt.held?.length || openCloudChecks(receipt).length || needsRecovery(receipt)), latest: file === latest })
+    }
+    if (args.json) return emit(rows)
+    if (!rows.length) return out.write('no moves yet\n')
+    return out.write(`${rows.map(row => `  ${row.startedAt ?? '-'}  ${count(row.moved)} moved  ${row.from.join(', ')} → ${row.to}${row.open ? '  unfinished' : ''}`).join('\n')}\n`)
+  }
   if (args.cmd) throw new Error(`unknown command ${args.cmd}`)
   let from
   let to
   if (args.to) {
     from = args.from.map((sel) => find(all, sel))
     to = find(all, args.to)
+    if (args.sessions.length) {
+      const wanted = new Set(args.sessions), chosen = (session) => wanted.has(session.id) || wanted.has(session.record.sessionId)
+      const found = new Set(from.flatMap(account => account.sessions.filter(chosen).flatMap(session => [session.id, session.record.sessionId])))
+      const absent = args.sessions.filter(sel => !found.has(sel))
+      if (absent.length) throw new Error(`"${absent.join('", "')}" matches no session in ${from.map(account => account.label).join(', ')}`)
+      from = from.map(account => ({ ...account, sessions: account.sessions.filter(chosen), unreadable: [] }))
+    }
   } else {
     if (!process.stdin.isTTY) throw new Error('no terminal, pass --from and --to')
     from = await pick('From', all, true)
@@ -5718,6 +5784,9 @@ async function main(argv) {
   let cloudLocked = false
   if (args.cloud && !args.restartApproved) {
     try { cloud = await cloudClient(paths) } catch (error) { cloudError = error.message; cloudLocked = error.code === 'CLOUD_LOGIN_LOCKED' }
+  }
+  if (!cloudLocked && !args.restartApproved && windowsApp(paths.claudeApp) && (await deferredWorkflow(paths))?.mode === 'cloud') {
+    cloudLocked = await windowsLogin(paths).then(() => false, error => error.code === 'CLOUD_LOGIN_LOCKED')
   }
   if (cloudLocked) await leaveLockedCloudWork(paths)
   const deferred = await deferredWorkflow(paths)

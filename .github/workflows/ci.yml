@@ -25,7 +25,7 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: npm test
-      - run: '& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" -nologo -target:winexe -out:tray.exe -r:System.Web.Extensions.dll -r:System.Windows.Forms.dll -r:System.Drawing.dll tray.cs; if ($LASTEXITCODE) { exit $LASTEXITCODE }'
+      - run: '& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" -nologo -target:winexe -out:app.exe -r:System.Web.Extensions.dll -r:System.Windows.Forms.dll -r:System.Drawing.dll app.cs; if ($LASTEXITCODE) { exit $LASTEXITCODE }'
       - run: npm pack; npm i -g (Get-Item claude-transplant-*.tgz).FullName; claude-transplant --version; claude-transplant --help
   publish:
     if: github.event_name == 'release' && !github.event.release.prerelease
