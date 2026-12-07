@@ -1,6 +1,6 @@
 <h1 align="center">claude-transplant</h1>
 
-<h3 align="center">Move Claude Code history between accounts in Claude Desktop. Menubar, Windows tray or CLI.</h3>
+<h3 align="center">Move Claude Code history between accounts in Claude Desktop. Menubar, Windows app or CLI.</h3>
 
 <p align="center"><a href="https://www.npmjs.com/package/claude-transplant"><img src="https://img.shields.io/npm/v/claude-transplant" alt="npm version"></a> <a href="https://github.com/vitaliyhayda/claude-transplant/actions/workflows/ci.yml"><img src="https://github.com/vitaliyhayda/claude-transplant/actions/workflows/ci.yml/badge.svg" alt="CI"></a> <a href="https://github.com/vitaliyhayda/claude-transplant/blob/main/LICENSE"><img src="https://img.shields.io/npm/l/claude-transplant" alt="MIT license"></a></p>
 
@@ -29,7 +29,7 @@ On Windows, the npm package is still the macOS-only release, so install from Git
 npx github:hokagedami/claude-transplant menubar
 ```
 
-It installs a tray icon next to the clock, which may sit under the ^ overflow arrow. Click it, choose Move sessions…, pick the account to land in and the accounts to take from, then sign Claude Desktop into that account. The full walkthrough is in [Install on Windows](#install-on-windows).
+It installs Claude Transplant in the Start menu and opens it. Pick an account, tick the sessions to move, choose the account to move them to, click Move, then sign Claude Desktop into that account. The full walkthrough is in [Install on Windows](#install-on-windows).
 
 ## What it does
 
@@ -51,7 +51,7 @@ Where it fits next to the other tools people find for this problem:
 
 ## Install
 
-Node 22 or newer, 22.13 or newer for `--cloud` on Windows. On macOS the menubar also needs the Xcode command line tools: `xcode-select --install`. On Windows nothing else is needed: the tray is built with the .NET Framework 4 compiler that ships with Windows 10 and 11, and Claude Desktop from the Microsoft Store or its installer both work.
+Node 22 or newer, 22.13 or newer for `--cloud` on Windows. On macOS the menubar also needs the Xcode command line tools: `xcode-select --install`. On Windows nothing else is needed: the app is built with the .NET Framework 4 compiler that ships with Windows 10 and 11, and Claude Desktop from the Microsoft Store or its installer both work.
 
 ```
 npx claude-transplant menubar   # install the menubar app on macOS, Windows is below
@@ -72,19 +72,19 @@ The Windows port is not on npm yet. `npx claude-transplant` on Windows stops wit
    node --version
    ```
 
-3. **Install the tray.** In PowerShell or Command Prompt:
+3. **Install the app.** In PowerShell or Command Prompt:
 
    ```
    npx github:hokagedami/claude-transplant menubar
    ```
 
-   Answer `y` when npx asks to install the package. The command builds `Claude Transplant.exe` with the .NET compiler built into Windows, adds it to Startup and starts it.
-4. **Find the icon.** It is a blue circle with two arrows next to the clock. If you don't see it, click the ^ arrow. To keep it visible, drag it onto the taskbar, or turn it on in Settings › Personalization › Taskbar › Other system tray icons.
-5. **Move sessions.** Click the icon, choose Move sessions…, pick the account to move to and the accounts to take from, then Move. If chats are open, it asks before restarting Claude Desktop. When it finishes, sign Desktop into the destination account and the sessions are in the Code sidebar.
+   Answer `y` when npx asks to install the package. The command builds `Claude Transplant.exe` with the .NET compiler built into Windows, adds it to the Start menu and opens it.
+4. **Open it later.** Search the Start menu for Claude Transplant. It has no tray icon and nothing runs when its window is closed.
+5. **Move sessions.** Pick the account to move from on the left, tick the sessions, or Select all, choose Move to, and read the line that states the move before you click Move. If chats are open, it asks before restarting Claude Desktop. When it finishes, sign Desktop into the destination account and the sessions are in the Code sidebar.
 
 Prefer the terminal? `npx github:hokagedami/claude-transplant` opens the same picker in the console, and `npx github:hokagedami/claude-transplant accounts` lists accounts without changing anything.
 
-**Update:** run the install command from step 3 again. The tray stops, rebuilds if needed and starts again.
+**Update:** run the install command from step 3 again. The app closes, rebuilds if needed and opens again. An earlier tray install is removed.
 
 **Uninstall:**
 
@@ -92,14 +92,14 @@ Prefer the terminal? `npx github:hokagedami/claude-transplant` opens the same pi
 npx github:hokagedami/claude-transplant menubar --remove
 ```
 
-This removes the tray and its Startup shortcut. Receipts and quarantine stay in the tool's folder, `claude-transplant` beside Desktop's data (see [What each command touches](#what-each-command-touches)). Delete that folder only when you no longer need `undo`.
+This removes the app and its Start menu shortcut. Receipts and quarantine stay in the tool's folder, `claude-transplant` beside Desktop's data (see [What each command touches](#what-each-command-touches)). Delete that folder only when you no longer need `undo`.
 
 **If something goes wrong:**
 
 - `Unsupported platform ... wanted {"os":"darwin"}`: you ran the npm package. Use the `github:hokagedami/claude-transplant` commands above.
 - `running scripts is disabled on this system`: PowerShell is blocking `npx.ps1`. Run the same command in Command Prompt, or type `npx.cmd` instead of `npx`.
-- No icon after installing: check the ^ overflow first, then look for Claude Transplant in Task Manager. Running the install command again restarts it.
-- The tray stops responding after Node is upgraded or moved: it remembers the `node.exe` it was installed with, so run the install command again.
+- `Windows did not allow ... to start`: the app was built, but security software, Smart App Control or a company policy blocks new unsigned programs. Ask for that file to be allowed, or use the CLI, which needs no extra program.
+- The window shows no accounts after Node is upgraded or moved: it remembers the `node.exe` it was installed with, so run the install command again.
 - Cloud cleanup fails with an error about `node:sqlite`: Node is older than 22.13. Upgrade Node, then run the install command again.
 
 ## Menubar
@@ -112,20 +112,20 @@ This removes the tray and its Startup shortcut. Receipts and quarantine stay in 
 - Bundles its own CLI, so rerun `menubar` after upgrading.
 - The app binary's `--demo <dir>` renders the frames of the animation above.
 
-## Windows tray
+## Windows app
 
-The Windows counterpart of the menubar, a small tray app with the same moves.
+The Windows counterpart of the menubar, a window opened from the Start menu.
 
-- `npx github:hokagedami/claude-transplant menubar` builds a tray app with `csc.exe`, adds a Startup shortcut and starts it. `menubar --remove` stops it and removes both.
-- The menu lists each account with its session count, the signed-in account, and work that is waiting. Move sessions… asks for the accounts to move from first, then the one to move to, and spells the move out before you confirm, for example Moves 100 sessions from Company to Personal. Like the macOS panel, it starts with the signed-in account as the source and the most recently used other account as the destination. It moves with `--cloud`.
+- `npx github:hokagedami/claude-transplant menubar` builds it with `csc.exe`, adds a Start menu shortcut and opens it. `menubar --remove` closes it and removes both. Opening it twice shows the window that is already running.
+- Accounts are on the left with their session count, the signed-in account, and work that is waiting. It opens on the signed-in account.
+- The Sessions tab lists that account's sessions with folder, last activity, and whether each is open now or archived. Search filters by title or folder, and Select all ticks what is listed.
+- Tick sessions and choose Move to. A line states the move, for example Moves 3 sessions from Company to Personal, and the button repeats the count. Ticking every session moves the whole account, otherwise it moves the ticked ones with `--session`. Move to starts on the signed-in account, or on the most recently used other account when the source is the signed-in one. It moves with `--cloud`.
 - A move that needs Desktop closed asks first and names the open chats that will stop: Restart and move, Move the others only, or Cancel.
-- Finish, Keep local and Undo last move run the same CLI commands.
-- Each run opens a progress window with a bar, the percentage and sessions left, and the current step, such as Closing Claude Desktop or Moving sessions 12/37. The percentage is weighted like the macOS panel's, so the local move fills the first part and cloud cleanup the rest. Hide keeps it running in the background, Show progress in the menu brings it back, and it ends with the result and a Close button. The result also shows as a notification.
-- Left or right click the icon to open the menu: Move sessions…, Finish, Keep local, Undo last move, Refresh and Quit. Items that don't apply right now are greyed out.
-- Starts at login through the Startup shortcut. Turn that off in Settings › Apps › Startup, or with `menubar --remove`.
-- Quit while a move runs asks first. The move continues and `finish` picks it up later.
-- Bundles its own CLI, so rerun `menubar` after upgrading. The macOS panel's demo, snapshot and update notice are not part of the tray.
-- Files live in the `tray` folder inside the tool's folder. The CLI and receipts are shared with the tray, so either can undo the other's move.
+- Progress shows at the bottom of the window with a bar, the percentage and sessions left, and the current step, such as Closing Claude Desktop or Moving sessions 12/37. The percentage is weighted like the macOS panel's, so the local move fills the first part and cloud cleanup the rest. It ends with the result.
+- The History tab lists past moves with when, from, to, how many moved and whether anything is unfinished. Undo last move, Finish and Keep local run the same CLI commands.
+- Closing the window while a move runs asks first. The move continues and `finish` picks it up later.
+- Bundles its own CLI, so rerun `menubar` after upgrading. The macOS panel's demo, snapshot and update notice are not part of it.
+- Files live in the `app` folder inside the tool's folder. The CLI and receipts are shared with the app, so either can undo the other's move.
 
 ## CLI
 
@@ -156,7 +156,7 @@ To    ↑↓ move · enter confirm
 | `sessions` | list each account's sessions with title, folder, last activity, and whether it is open or archived |
 | `history` | list past moves, newest first, with what is still unfinished |
 | `--session <id>` | with `--from` and `--to`, move only these sessions, repeatable, by the id `sessions` prints |
-| `menubar` | install the menubar app, or the tray app on Windows, `--snapshot <png>` renders the live panel on macOS, `--remove` uninstalls |
+| `menubar` | install the menubar app, or the desktop app on Windows, `--snapshot <png>` renders the live panel on macOS, `--remove` uninstalls |
 | `--from <match> --to <match>` | skip the picker, repeat `--from`, match on email, org name, or uuid prefix |
 | `--cloud` | reconcile the active source's Remote Control copies, queue the rest |
 | `--json` | one event per line |
@@ -174,7 +174,7 @@ Every command may write the tool's own folder, `~/Library/Application Support/cl
 | move, `finish`, `sweep`, `undo` | Desktop session records and scheduled task registries under `claude-code-sessions`, local Remote Control bridge metadata in shared transcripts |
 | `--restart-approved <token>` | quits and reopens Claude Desktop around the operation |
 | a move with `--cloud`, and `finish`, `sweep`, `undo`, or `restart` while the receipt has pending or staged cloud work | Desktop's claude.ai session read in memory from Keychain, or on Windows from Desktop's DPAPI-protected cookie store while Desktop is closed, network to `claude.ai` only, Remote Control copies archived or restored there |
-| `menubar`, `menubar --remove` | the app bundle in the tool's folder and a LaunchAgent under `~/Library/LaunchAgents`, on Windows the `tray` folder in the tool's folder and a Startup shortcut |
+| `menubar`, `menubar --remove` | the app bundle in the tool's folder and a LaunchAgent under `~/Library/LaunchAgents`, on Windows the `app` folder in the tool's folder and a Start menu shortcut |
 | Move in the menubar | the same as a move with `--cloud` |
 | Update in the menubar | a version request to `registry.npmjs.org` at launch and every 6 hours, and on click the same as `npx claude-transplant@X menubar` |
 | `menubar --snapshot <png>` | that image file |
@@ -205,13 +205,13 @@ Team owners get usage analytics only. Enterprise compliance tooling can retrieve
 
 ### Does it work on Windows or Linux?
 
-Windows, yes: the CLI, `--cloud` and a tray app, installed as in [Install on Windows](#install-on-windows). Desktop keeps its login cookies locked while it runs, so on Windows cloud cleanup happens only during a move that restarts Desktop. Other moves leave the old account's Remote Control copies in place, as Keep local does, and say so in the result, so they never block the next move. The same applies to cleanup an earlier move left waiting. Linux is not supported.
+Windows, yes: the CLI, `--cloud` and a desktop app, installed as in [Install on Windows](#install-on-windows). Desktop keeps its login cookies locked while it runs, so on Windows cloud cleanup happens only during a move that restarts Desktop. Other moves leave the old account's Remote Control copies in place, as Keep local does, and say so in the result, so they never block the next move. The same applies to cleanup an earlier move left waiting. Linux is not supported.
 
 Shorter answers:
 
 - Does a move use tokens or talk to a model? No. Continuing a moved session costs the same as resuming any session after a break, because the prompt cache is per organization and a switch misses it either way.
 - Which plans and accounts work? Any plan that runs Claude Code in Claude Desktop, Pro, Max, Team, or Enterprise. Two organizations on one email, a Team seat next to a personal plan, are two sidebars and both are supported.
-- Is anything uploaded or read from Keychain? Only with `--cloud`, which the menubar's and the tray's Move always pass. Desktop's claude.ai session is then read in memory, from Keychain on macOS or from Desktop's DPAPI-protected cookie store on Windows, sent only to claude.ai to reconcile Remote Control copies, and never stored.
+- Is anything uploaded or read from Keychain? Only with `--cloud`, which the menubar's and the Windows app's Move always pass. Desktop's claude.ai session is then read in memory, from Keychain on macOS or from Desktop's DPAPI-protected cookie store on Windows, sent only to claude.ai to reconcile Remote Control copies, and never stored.
 - Does the CLI or the VS Code extension have this problem? The CLI does not, `claude --resume` reads the shared transcripts regardless of login. The VS Code extension keeps its own session index, untested and not handled here.
 - What about Claude chats and Projects? Those live on claude.ai per organization and are not touched.
 - Can I do it by hand? For task-free sessions, quit Desktop, move the record file into the other account's organization folder, then reopen Desktop. Do it only while Desktop is closed, it rewrites records it has open from memory.
@@ -261,7 +261,7 @@ Windows:
 - Desktop's data folder holds records, config, cookies and `Local State`, and its place differs between installs of the same Desktop. Two machines with MSIX `Claude_pzs8sxrjxfjjc` 4.16336.0 used two places:
   - `%LOCALAPPDATA%\Claude-Data\claude_pzs8sxrjxfjjc`, which Desktop was launched with as `--user-data-dir`. The package exempts `Claude-Data` from file virtualization.
   - `%LOCALAPPDATA%\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Roaming\Claude`. Here Desktop wrote to `%APPDATA%\Claude` under MSIX file virtualization, which redirects into the package folder. Processes outside the package see only the real `%APPDATA%\Claude`, missing or stale, while Claude Code inside Desktop sees both merged.
-- The tool takes the first of `Claude-Data\<profile>`, the package's `LocalCache\Roaming\Claude` and `%APPDATA%\Claude` that holds `config.json` or `claude-code-sessions`, read through its real path. The CLI, the tray at sign-in and Claude Code inside Desktop then use the same files, and a stale copy left by an earlier location is never preferred.
+- The tool takes the first of `Claude-Data\<profile>`, the package's `LocalCache\Roaming\Claude` and `%APPDATA%\Claude` that holds `config.json` or `claude-code-sessions`, read through its real path. The CLI, the Windows app and Claude Code inside Desktop then use the same files, and a stale copy left by an earlier location is never preferred.
 - Logs are exempt from virtualization. 4.4212.0 logs to `%LOCALAPPDATA%\Claude\Logs` with CRLF line endings, and a data folder can carry its own `logs`. The tool reads whichever `main.log` is newer. The older `%APPDATA%\Claude\logs` stops at the version that moved them.
 - Processes come from `Win32_Process`. Desktop's Electron helpers share its `claude.exe` and carry `--type=`, so they are neither Desktop nor workers. Code workers register as `win32:<host>` with a FILETIME start, matched to the millisecond.
 - Desktop quits through Restart Manager for its exact PID and start time, the request Desktop builds from August and September 2026 logged as "Windows session ending (close-app) - quitting the app". It is never killed. It reopens through its Store app id, or its `claude.exe` for other installs.
@@ -361,6 +361,6 @@ The active badge comes from Desktop's own `main.log`, with no Keychain read or n
 | 4.1.5 | 27.0.1 | 3.6556.2 | 2.1.308 | 2026-10-26 |
 | 4.1.4 | 27.0.1 | 3.6556.2 | 2.1.308 | 2026-10-26 |
 
-4.1.5 and 4.1.6 were validated with synthetic fixtures and read-only code inspection, without a new live move. The Windows row passed the full suite and read-only checks against a live Desktop, accounts, signed-in identity, the process table, the user agent and the locked cookie store, without a live move. On Desktop 4.16336.0 the data folder lookup was checked on two machines, one using `Claude-Data` and one using the package folder, by listing accounts and session counts from outside Desktop and installing the tray, without a live move. 4.2.0 moved 499 sessions to another account and back through the menubar, and its final panel was checked with state tests and renders of live data.
+4.1.5 and 4.1.6 were validated with synthetic fixtures and read-only code inspection, without a new live move. The Windows row passed the full suite and read-only checks against a live Desktop, accounts, signed-in identity, the process table, the user agent and the locked cookie store, without a live move. On Desktop 4.16336.0 the data folder lookup was checked on two machines, one using `Claude-Data` and one using the package folder, by listing accounts and session counts from outside Desktop and installing the tray that preceded the app, without a live move. 4.2.0 moved 499 sessions to another account and back through the menubar, and its final panel was checked with state tests and renders of live data.
 
 Delete `quarantine` once its receipts are no longer wanted. A kernel lock prevents overlapping runs. MIT.
